@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1 (2026-12-02)
+
+### Bug Fixes
+
+* **propagate:** handle clean-status auto-merge and self-heal stalled sync PRs (#51) (259d59c)
+
 ## 1.7.0 (2026-12-02)
 
 ### Features
