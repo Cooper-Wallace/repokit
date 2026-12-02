@@ -6245,3 +6245,58 @@ func TestDependabotAutoMergeWorkflow(t *testing.T) {
 		}
 	})
 }
+
+func TestSemanticPRNonSourceGuard(t *testing.T) {
+	path := filepath.Join(".github", "workflows", "semantic-pr.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("Failed to read %s: %v", path, err)
+	}
+	content := string(data)
+
+	if !strings.Contains(content, "pull-requests: read") {
+		t.Errorf("%s missing pull-requests: read", path)
+	}
+	for _, forbidden := range []string{"contents: write", "pull-requests: write", "statuses: write", "actions/checkout"} {
+		if strings.Contains(content, forbidden) {
+			t.Errorf("%s must not include %s", path, forbidden)
+		}
+	}
+
+	required := []string{
+		"enforce-docs-non-releasable:",
+		"Enforce Non-Source PR Commit Types",
+		"github.repository != 'Cooper-Wallace/repokit'",
+		"!endsWith(github.repository, '/repokit')",
+		"!startsWith(github.event.pull_request.head.ref, 'bot/')",
+		"github.event.pull_request.head.ref != 'release-staging'",
+		"PR_TITLE: ${{ github.event.pull_request.title }}",
+		"PR_NUMBER: ${{ github.event.pull_request.number }}",
+		"REPO_SLUG: ${{ github.repository }}",
+		"ENFORCE_DOCS: ${{ inputs.enforce-docs-non-releasable }}",
+		"^(feat|fix|perf|refactor)(\\([^)]+\\))?:",
+		".github/*",
+		".beads/*",
+		"docs/*",
+		"::error::",
+		"::warning::",
+		"GITHUB_STEP_SUMMARY",
+	}
+	for _, needle := range required {
+		if !strings.Contains(content, needle) {
+			t.Errorf("%s missing %s", path, needle)
+		}
+	}
+
+	_, stepContent, found := strings.Cut(content, "- name: Enforce Non-Source PR Commit Types")
+	if !found {
+		t.Fatalf("%s missing Enforce Non-Source PR Commit Types step", path)
+	}
+	_, runBody, foundRun := strings.Cut(stepContent, "run: |")
+	if !foundRun {
+		t.Fatalf("Enforce Non-Source PR Commit Types step missing run: | block")
+	}
+	if strings.Contains(runBody, "${{") {
+		t.Errorf("Enforce Non-Source PR Commit Types run block must pass all GitHub context via env: instead of interpolating ${{ ... }} directly")
+	}
+}
