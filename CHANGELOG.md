@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.0 (2026-12-02)
+
+### Features
+
+* **workflows:** enforce non-releasable PR types for CI and metadata-only changes (#54) (ff40d34)
+
+### Bug Fixes
+
+* **release:** exclude ci and build commits from automatic version bumps (#53) (2895b0b)
+
 ## 1.7.1 (2026-12-02)
 
 ### Bug Fixes
