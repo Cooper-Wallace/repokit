@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.7.0 (2026-12-02)
+
+### Features
+
+* **propagate:** reconcile overlapping legacy workflows and raise migration issues (#50) (2fcf5b2)
+* **workflows:** add reusable Docker release workflow with Dockerfile guard (#49) (9bcc352)
+* **workflows:** add CI-gated Dependabot auto-merge for patch and minor updates (#46) (f75f0b8)
+
+### Performance & Refactoring
+
+* **ci:** deduplicate release, bot, and consumer PR status checks (#48) (6aad10a)
+
 ## 1.6.0 (2026-11-26)
 
 ### Features
