@@ -4658,6 +4658,211 @@ func TestWaitForSyncPRs(t *testing.T) {
 			t.Errorf("Expected error to summarize failed repo and issue link, got: %v", err)
 		}
 	})
+
+	t.Run("self_heals_clean_pr_without_automerge", func(t *testing.T) {
+		prs := []SyncPRInfo{
+			{Slug: "org/repo-clean", Branch: "bot/repokit-sync"},
+		}
+		var directMergeCalled bool
+		var mergeArgs []string
+		var viewJSONFields string
+
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			if len(args) >= 6 && args[0] == "gh" && args[1] == "pr" && args[2] == "view" {
+				for i := 0; i < len(args)-1; i++ {
+					if args[i] == "--json" {
+						viewJSONFields = args[i+1]
+					}
+				}
+				return `{"number": 9, "url": "https://github.com/org/repo-clean/pull/9", "state": "OPEN", "mergeStateStatus": "CLEAN", "autoMergeRequest": null, "statusCheckRollup": [{"name": "ci / test", "status": "COMPLETED", "conclusion": "SUCCESS"}]}`, "", 0, nil
+			}
+			if len(args) >= 3 && args[0] == "gh" && args[1] == "pr" && args[2] == "merge" {
+				directMergeCalled = true
+				mergeArgs = args
+				return "", "", 0, nil
+			}
+			return defaultCommandRunner(args, dir, input)
+		}
+
+		res, err := WaitForSyncPRs(prs, 200*time.Millisecond)
+		if err != nil {
+			t.Fatalf("Expected clean PR without auto-merge to self-heal, got error: %v", err)
+		}
+		if !strings.Contains(viewJSONFields, "mergeStateStatus") || !strings.Contains(viewJSONFields, "autoMergeRequest") {
+			t.Errorf("Expected gh pr view --json to request mergeStateStatus and autoMergeRequest, got: %q", viewJSONFields)
+		}
+		if !directMergeCalled {
+			t.Fatalf("Expected direct gh pr merge to be called")
+		}
+		if testHasArg(mergeArgs, "--auto") {
+			t.Errorf("Expected direct merge not to pass --auto, got: %v", mergeArgs)
+		}
+		if !testHasArg(mergeArgs, "--squash") || !testHasArg(mergeArgs, "--delete-branch") || !testHasArgPair(mergeArgs, "--repo", "org/repo-clean") {
+			t.Errorf("Expected --squash --delete-branch --repo org/repo-clean in merge args, got: %v", mergeArgs)
+		}
+		if len(res) != 1 || res[0].PRNumber != 9 {
+			t.Errorf("Expected PR #9 populated in result, got: %+v", res)
+		}
+	})
+
+	t.Run("retries_automerge_once_when_blocked_and_pending", func(t *testing.T) {
+		prs := []SyncPRInfo{
+			{Slug: "org/repo-blocked", Branch: "bot/repokit-sync"},
+		}
+		var viewCount int
+		var autoMergeCount int
+		var lastMergeArgs []string
+
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			if len(args) >= 6 && args[0] == "gh" && args[1] == "pr" && args[2] == "view" {
+				viewCount++
+				if viewCount <= 2 {
+					return `{"number": 15, "url": "https://github.com/org/repo-blocked/pull/15", "state": "OPEN", "mergeStateStatus": "BLOCKED", "autoMergeRequest": null, "statusCheckRollup": [{"name": "ci / test", "status": "IN_PROGRESS"}]}`, "", 0, nil
+				}
+				return `{"number": 15, "url": "https://github.com/org/repo-blocked/pull/15", "state": "MERGED", "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledAt": "2026-12-02T05:00:00Z"}}`, "", 0, nil
+			}
+			if len(args) >= 3 && args[0] == "gh" && args[1] == "pr" && args[2] == "merge" {
+				autoMergeCount++
+				lastMergeArgs = args
+				return "", "", 0, nil
+			}
+			return defaultCommandRunner(args, dir, input)
+		}
+
+		res, err := WaitForSyncPRs(prs, 500*time.Millisecond)
+		if err != nil {
+			t.Fatalf("Expected PR to succeed after re-enabling auto-merge, got error: %v", err)
+		}
+		if autoMergeCount != 1 {
+			t.Errorf("Expected gh pr merge --auto to be retried exactly once across 2 pending polls, got %d", autoMergeCount)
+		}
+		if !testHasArg(lastMergeArgs, "--auto") || !testHasArg(lastMergeArgs, "--squash") || !testHasArg(lastMergeArgs, "--delete-branch") {
+			t.Errorf("Expected --auto --squash --delete-branch in retry merge args, got: %v", lastMergeArgs)
+		}
+		if len(res) != 1 || res[0].PRNumber != 15 {
+			t.Errorf("Expected PR #15 populated in result, got: %+v", res)
+		}
+	})
+}
+
+func testHasArg(cmdArgs []string, flag string) bool {
+	for _, a := range cmdArgs {
+		if a == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func testHasArgPair(cmdArgs []string, flag, val string) bool {
+	for i := 0; i+1 < len(cmdArgs); i++ {
+		if cmdArgs[i] == flag && cmdArgs[i+1] == val {
+			return true
+		}
+	}
+	return false
+}
+
+func TestEnableOrMergeSyncPR(t *testing.T) {
+	oldRunner := CommandRunner
+	defer func() { CommandRunner = oldRunner }()
+
+	t.Run("auto_merge_enabled_happy_path", func(t *testing.T) {
+		var calls [][]string
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			calls = append(calls, args)
+			return "", "", 0, nil
+		}
+
+		merged, err := EnableOrMergeSyncPR("org/repo", "bot/repokit-sync", "/tmp/repo")
+		if err != nil {
+			t.Fatalf("Expected nil error, got: %v", err)
+		}
+		if merged {
+			t.Errorf("Expected merged=false when --auto succeeds")
+		}
+		if len(calls) != 1 {
+			t.Fatalf("Expected 1 gh call, got %d", len(calls))
+		}
+		if !testHasArg(calls[0], "--auto") || !testHasArg(calls[0], "--squash") || !testHasArg(calls[0], "--delete-branch") || !testHasArgPair(calls[0], "--repo", "org/repo") {
+			t.Errorf("Unexpected gh pr merge args: %v", calls[0])
+		}
+	})
+
+	t.Run("clean_status_falls_back_to_direct_merge", func(t *testing.T) {
+		var calls [][]string
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			calls = append(calls, args)
+			if testHasArg(args, "--auto") {
+				return "", "GraphQL: Pull request is in clean status (enablePullRequestAutoMerge)", 1, nil
+			}
+			return "", "", 0, nil
+		}
+
+		merged, err := EnableOrMergeSyncPR("org/repo", "bot/repokit-sync", "/tmp/repo")
+		if err != nil {
+			t.Fatalf("Expected nil error after clean-status fallback, got: %v", err)
+		}
+		if !merged {
+			t.Errorf("Expected merged=true after clean-status direct merge fallback")
+		}
+		if len(calls) != 2 {
+			t.Fatalf("Expected 2 gh calls (auto then direct), got %d", len(calls))
+		}
+		if !testHasArg(calls[0], "--auto") {
+			t.Errorf("Expected first call to include --auto: %v", calls[0])
+		}
+		if testHasArg(calls[1], "--auto") {
+			t.Errorf("Expected fallback call not to include --auto: %v", calls[1])
+		}
+		if !testHasArg(calls[1], "--squash") || !testHasArg(calls[1], "--delete-branch") || !testHasArgPair(calls[1], "--repo", "org/repo") {
+			t.Errorf("Unexpected fallback merge args: %v", calls[1])
+		}
+	})
+
+	t.Run("clean_status_fallback_direct_merge_failure", func(t *testing.T) {
+		var calls [][]string
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			calls = append(calls, args)
+			if testHasArg(args, "--auto") {
+				return "", "Pull request is in clean status", 1, nil
+			}
+			return "", "merge conflict", 1, nil
+		}
+
+		merged, err := EnableOrMergeSyncPR("org/repo", "bot/repokit-sync", "")
+		if err == nil {
+			t.Fatalf("Expected error when fallback direct merge fails")
+		}
+		if merged {
+			t.Errorf("Expected merged=false when direct merge fails")
+		}
+		if len(calls) != 2 {
+			t.Fatalf("Expected 2 calls, got %d", len(calls))
+		}
+	})
+
+	t.Run("unrelated_error_does_not_attempt_direct_merge", func(t *testing.T) {
+		var calls [][]string
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			calls = append(calls, args)
+			return "", "permission denied", 1, nil
+		}
+
+		merged, err := EnableOrMergeSyncPR("org/repo", "bot/repokit-sync", "")
+		if err == nil {
+			t.Fatalf("Expected error on permission denied, got nil")
+		}
+		if merged {
+			t.Errorf("Expected merged=false on error")
+		}
+		if !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("Expected error to include stderr detail, got: %v", err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("Expected only 1 call (no direct merge fallback on unrelated error), got %d", len(calls))
+		}
+	})
 }
 
 func TestEnsureConsumerFailureIssue(t *testing.T) {

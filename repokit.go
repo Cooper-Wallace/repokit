@@ -2156,9 +2156,8 @@ func configureSingleRepository(opts ConfigureOptions) error {
 								}
 							}
 							ensureMigrationIssue(prRef)
-							RunCmd([]string{"gh", "pr", "merge", "bot/repokit-sync", "--auto", "--squash", "--delete-branch", "--repo", slug}, repoRoot)
-							LogInfo("Enabled CI-gated auto-merge on bot/repokit-sync for %s", slug)
-							if opts.WaitForMerge {
+							merged, _ := EnableOrMergeSyncPR(slug, "bot/repokit-sync", repoRoot)
+							if opts.WaitForMerge && !merged {
 								LogInfo("Waiting for downstream synchronization PR to auto-merge on %s...", slug)
 								pending := []SyncPRInfo{{Slug: slug, Branch: "bot/repokit-sync"}}
 								if _, err := WaitForSyncPRs(pending, opts.MergeTimeout); err != nil {
@@ -2538,10 +2537,10 @@ func configureMultipleRepositories(opts ConfigureOptions) error {
 							}
 						}
 						ensureMigrationIssue(prRef)
-						RunCmd([]string{"gh", "pr", "merge", "bot/repokit-sync", "--auto", "--squash", "--delete-branch", "--repo", slug}, localPath)
-						SynchronizedLog(func() {
-							LogInfo("Enabled CI-gated auto-merge on bot/repokit-sync for %s", slug)
-						})
+						merged, _ := EnableOrMergeSyncPR(slug, "bot/repokit-sync", localPath)
+						if merged {
+							return nil, nil
+						}
 						return &SyncPRInfo{
 							Slug:   slug,
 							Branch: "bot/repokit-sync",
@@ -2634,10 +2633,16 @@ func configureMultipleRepositories(opts ConfigureOptions) error {
 	return nil
 }
 
+type ghAutoMergeRequest struct {
+	EnabledAt string `json:"enabledAt,omitempty"`
+}
+
 type ghPRViewOutput struct {
 	Number            int                  `json:"number"`
 	URL               string               `json:"url"`
 	State             string               `json:"state"`
+	MergeStateStatus  string               `json:"mergeStateStatus,omitempty"`
+	AutoMergeRequest  *ghAutoMergeRequest  `json:"autoMergeRequest,omitempty"`
 	StatusCheckRollup []ghStatusCheckEntry `json:"statusCheckRollup"`
 }
 
@@ -2943,6 +2948,65 @@ func EnsureHubFailureIssue(failedSlugs []string, releaseRef string) (int, error)
 	return issueNum, nil
 }
 
+func formatCmdErr(stderr, stdout string, code int, err error) (string, error) {
+	detail := strings.TrimSpace(stderr)
+	if detail == "" {
+		detail = strings.TrimSpace(stdout)
+	}
+	if detail == "" && err != nil {
+		detail = err.Error()
+	}
+	if detail == "" {
+		detail = fmt.Sprintf("exit code %d", code)
+	}
+	if err != nil {
+		return detail, fmt.Errorf("%s: %w", detail, err)
+	}
+	return detail, fmt.Errorf("%s", detail)
+}
+
+func mergeSyncPRDirectly(slug, branch, workDir string) (string, error) {
+	stdout, stderr, code, err := RunCmd([]string{"gh", "pr", "merge", branch, "--squash", "--delete-branch", "--repo", slug}, workDir)
+	if code == 0 && err == nil {
+		return "", nil
+	}
+	return formatCmdErr(stderr, stdout, code, err)
+}
+
+// EnableOrMergeSyncPR enables CI-gated auto-merge on a synchronization PR,
+// falling back to a direct squash merge if GitHub reports the PR is already
+// in clean status and rejects --auto.
+func EnableOrMergeSyncPR(slug, branch, workDir string) (merged bool, err error) {
+	stdout, stderr, code, cmdErr := RunCmd([]string{"gh", "pr", "merge", branch, "--auto", "--squash", "--delete-branch", "--repo", slug}, workDir)
+	if code == 0 && cmdErr == nil {
+		SynchronizedLog(func() {
+			LogInfo("Enabled CI-gated auto-merge on %s for %s", branch, slug)
+		})
+		return false, nil
+	}
+
+	combinedLower := strings.ToLower(stderr + "\n" + stdout)
+	if strings.Contains(combinedLower, "clean status") {
+		detail, mergeErr := mergeSyncPRDirectly(slug, branch, workDir)
+		if mergeErr == nil {
+			SynchronizedLog(func() {
+				LogSuccess("Merged %s directly for %s (PR already in clean status)", branch, slug)
+			})
+			return true, nil
+		}
+		SynchronizedLog(func() {
+			LogWarn("Failed to directly merge %s for %s after clean-status fallback: %s", branch, slug, detail)
+		})
+		return false, fmt.Errorf("failed to directly merge %s for %s: %w", branch, slug, mergeErr)
+	}
+
+	detail, autoErr := formatCmdErr(stderr, stdout, code, cmdErr)
+	SynchronizedLog(func() {
+		LogWarn("Failed to enable auto-merge on %s for %s: %s", branch, slug, detail)
+	})
+	return false, fmt.Errorf("failed to enable auto-merge on %s for %s: %w", branch, slug, autoErr)
+}
+
 // WaitForSyncPRs polls active downstream synchronization PRs until merged, closed, failed, or timed out.
 func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, error) {
 	if len(prs) == 0 {
@@ -2953,10 +3017,12 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 	}
 
 	type prTrackStatus struct {
-		info          SyncPRInfo
-		merged        bool
-		failed        bool
-		failureReason string
+		info                 SyncPRInfo
+		merged               bool
+		failed               bool
+		failureReason        string
+		autoMergeRetried     bool
+		directMergeAttempted bool
 	}
 
 	statuses := make([]prTrackStatus, len(prs))
@@ -2976,7 +3042,7 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 			stdout, stderr, code, _ := RunCmd([]string{
 				"gh", "pr", "view", statuses[i].info.Branch,
 				"--repo", statuses[i].info.Slug,
-				"--json", "state,statusCheckRollup,url,number",
+				"--json", "state,statusCheckRollup,url,number,mergeStateStatus,autoMergeRequest",
 			}, "")
 
 			if code != 0 {
@@ -3012,16 +3078,17 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 			}
 
 			// Check status check rollup
+			hasPendingCheck := false
 			for _, check := range prView.StatusCheckRollup {
 				statusUpper := strings.ToUpper(strings.TrimSpace(check.Status))
 				concUpper := strings.ToUpper(strings.TrimSpace(check.Conclusion))
-				stateUpper := strings.ToUpper(strings.TrimSpace(check.State))
+				checkStateUpper := strings.ToUpper(strings.TrimSpace(check.State))
 
 				isFailedConc := concUpper == "FAILURE" ||
 					concUpper == "CANCELLED" ||
 					concUpper == "TIMED_OUT" ||
 					concUpper == "ACTION_REQUIRED"
-				isFailedState := stateUpper == "FAILURE" || stateUpper == "ERROR"
+				isFailedState := checkStateUpper == "FAILURE" || checkStateUpper == "ERROR"
 
 				if (statusUpper == "COMPLETED" && isFailedConc) || isFailedState {
 					checkName := check.Name
@@ -3041,7 +3108,7 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 
 					conc := concUpper
 					if conc == "" {
-						conc = stateUpper
+						conc = checkStateUpper
 					}
 
 					statuses[i].failed = true
@@ -3053,6 +3120,43 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 						statuses[i].failureReason = fmt.Sprintf("CI check %q failed (%s)", checkName, conc)
 					}
 					break
+				}
+
+				if statusUpper == "QUEUED" ||
+					statusUpper == "IN_PROGRESS" ||
+					statusUpper == "PENDING" ||
+					statusUpper == "WAITING" ||
+					statusUpper == "REQUESTED" ||
+					checkStateUpper == "PENDING" ||
+					checkStateUpper == "EXPECTED" {
+					hasPendingCheck = true
+				}
+			}
+
+			if statuses[i].failed {
+				continue
+			}
+
+			allChecksCompleted := len(prView.StatusCheckRollup) > 0 && !hasPendingCheck
+			if stateUpper == "OPEN" && prView.AutoMergeRequest == nil && prView.MergeStateStatus != "" {
+				if strings.EqualFold(prView.MergeStateStatus, "CLEAN") && allChecksCompleted {
+					if !statuses[i].directMergeAttempted {
+						statuses[i].directMergeAttempted = true
+						detail, mergeErr := mergeSyncPRDirectly(statuses[i].info.Slug, statuses[i].info.Branch, "")
+						if mergeErr == nil {
+							statuses[i].merged = true
+							LogSuccess("[%s] Downstream PR #%d merged directly (clean status with auto-merge unset): %s", statuses[i].info.Slug, statuses[i].info.PRNumber, statuses[i].info.PRURL)
+							continue
+						}
+						LogWarn("[%s] Direct merge fallback failed for PR #%d: %s", statuses[i].info.Slug, statuses[i].info.PRNumber, detail)
+					}
+				} else if !statuses[i].autoMergeRetried {
+					statuses[i].autoMergeRetried = true
+					mergedDirectly, mergeErr := EnableOrMergeSyncPR(statuses[i].info.Slug, statuses[i].info.Branch, "")
+					if mergeErr == nil && mergedDirectly {
+						statuses[i].merged = true
+						continue
+					}
 				}
 			}
 		}
