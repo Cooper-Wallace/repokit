@@ -3530,11 +3530,36 @@ func TestCalculateNextVersion(t *testing.T) {
 			t.Errorf("Expected 1.0.1, got %d.%d.%d, bumped=%v", major, minor, patch, bumped)
 		}
 
-		for _, typ := range []string{"perf", "refactor", "ci", "build"} {
+		for _, typ := range []string{"perf", "refactor"} {
 			m, mi, p, b := CalculateNextVersion("v1.0.0", []string{typ + ": update something"})
 			if !b || m != 1 || mi != 0 || p != 1 {
 				t.Errorf("Expected 1.0.1 for %s, got %d.%d.%d, bumped=%v", typ, m, mi, p, b)
 			}
+		}
+
+		nonReleasable := []string{
+			"ci(repokit): automated sync of governance standards and workflows",
+			"build(deps): update lockfile",
+			"docs: update README",
+			"chore: cleanup",
+			"test: add unit tests",
+			"style: format",
+		}
+		for _, commit := range nonReleasable {
+			m, mi, p, b := CalculateNextVersion("v1.0.0", []string{commit})
+			if b || m != 1 || mi != 0 || p != 0 {
+				t.Errorf("Expected no bump (1.0.0, bumped=false) for %q, got %d.%d.%d, bumped=%v", commit, m, mi, p, b)
+			}
+		}
+
+		major, minor, patch, bumped = CalculateNextVersion("v1.0.0", []string{"ci!: drop legacy workflow"})
+		if !bumped || major != 2 || minor != 0 || patch != 0 {
+			t.Errorf("Expected 2.0.0 for breaking ci!, got %d.%d.%d, bumped=%v", major, minor, patch, bumped)
+		}
+
+		major, minor, patch, bumped = CalculateNextVersion("v1.0.0", []string{"ci: drop legacy workflow\n\nBREAKING CHANGE: legacy workflow removed"})
+		if !bumped || major != 2 || minor != 0 || patch != 0 {
+			t.Errorf("Expected 2.0.0 for ci with BREAKING CHANGE, got %d.%d.%d, bumped=%v", major, minor, patch, bumped)
 		}
 
 		major, minor, patch, bumped = CalculateNextVersion("v1.0.0", []string{"feat: new feature", "fix: also a fix"})

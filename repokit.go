@@ -3379,7 +3379,7 @@ func CalculateNextVersion(currentTag string, commits []string) (major, minor, pa
 			switch typ {
 			case "feat":
 				hasFeat = true
-			case "fix", "perf", "refactor", "ci", "build":
+			case "fix", "perf", "refactor":
 				hasFix = true
 			}
 		}
