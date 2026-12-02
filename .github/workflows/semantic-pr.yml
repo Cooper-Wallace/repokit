@@ -8,6 +8,12 @@ on:
       - synchronize
       - reopened
   workflow_call:
+    inputs:
+      enforce-docs-non-releasable:
+        description: "Fail PRs that use releasable commit types (feat/fix/perf/refactor) when only docs/Markdown files change"
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -83,3 +89,112 @@ jobs:
           fi
 
           echo "Confirmed: no repokit-controlled governance files were modified in PR #${{ github.event.pull_request.number }}."
+
+      - name: Enforce Non-Source PR Commit Types
+        if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.repository != 'Cooper-Wallace/repokit' && !endsWith(github.repository, '/repokit') && !startsWith(github.event.pull_request.head.ref, 'bot/') && github.event.pull_request.head.ref != 'release-staging'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO_SLUG: ${{ github.repository }}
+          ENFORCE_DOCS: ${{ inputs.enforce-docs-non-releasable }}
+        run: |
+          shopt -s nocasematch
+          if [[ ! "$PR_TITLE" =~ ^(feat|fix|perf|refactor)(\([^)]+\))?: ]]; then
+            echo "PR title uses a non-releasable or breaking type; skipping non-source path check."
+            exit 0
+          fi
+          PR_TYPE=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+          shopt -u nocasematch
+
+          CHANGED_FILES=$(gh api --paginate "repos/${REPO_SLUG}/pulls/${PR_NUMBER}/files" --jq '.[].filename')
+          if [ -z "$CHANGED_FILES" ]; then
+            echo "No changed files reported for PR #${PR_NUMBER}; skipping non-source path check."
+            exit 0
+          fi
+
+          HAS_SOURCE=false
+          HAS_DOCS=false
+          NON_SOURCE_FILES=()
+          DOC_FILES=()
+
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              .github/*|.beads/*|.vscode/*|.gitignore|.gitattributes|.editorconfig|.pre-commit-config.yaml|.gitleaksignore|.gitleaks.toml|CODEOWNERS|.github/CODEOWNERS)
+                NON_SOURCE_FILES+=("$file")
+                ;;
+              docs/*|*.md|*.MD|LICENSE|LICENSE.*)
+                HAS_DOCS=true
+                DOC_FILES+=("$file")
+                ;;
+              *)
+                HAS_SOURCE=true
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          if [ "$HAS_SOURCE" = "false" ] && [ "$HAS_DOCS" = "false" ] && [ ${#NON_SOURCE_FILES[@]} -eq 0 ]; then
+            echo "No changed files found for PR #${PR_NUMBER}; skipping non-source path check."
+            exit 0
+          fi
+
+          if [ "$HAS_SOURCE" = "true" ]; then
+            echo "Confirmed: PR modifies source files; releasable commit type is appropriate."
+            exit 0
+          fi
+
+          if [ "$HAS_DOCS" = "false" ]; then
+            echo "::error::PR modifies only CI/repository metadata files but uses a releasable commit type (${PR_TYPE}). Use ci(...) or chore(...) instead so downstream releases are not triggered unnecessarily."
+            echo "Non-source metadata/CI file(s):"
+            for f in "${NON_SOURCE_FILES[@]}"; do
+              echo "  - $f"
+            done
+            {
+              echo "### :no_entry: Non-Source PR Uses Releasable Commit Type"
+              echo ""
+              echo "PR #${PR_NUMBER} uses releasable commit type \`${PR_TYPE}\`, but only modifies CI/repository metadata files."
+              echo "Use \`ci(...)\` or \`chore(...)\` instead so downstream releases are not triggered unnecessarily."
+              echo ""
+              echo "Changed file(s):"
+              for f in "${NON_SOURCE_FILES[@]}"; do
+                echo "- \`$f\`"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          ALL_NON_SOURCE=("${DOC_FILES[@]}" "${NON_SOURCE_FILES[@]}")
+          if [ "$ENFORCE_DOCS" = "true" ]; then
+            echo "::error::PR modifies only documentation/Markdown files but uses a releasable commit type (${PR_TYPE}). Use docs(...) or chore(...) instead so downstream releases are not triggered unnecessarily."
+            echo "Documentation/non-source file(s):"
+            for f in "${ALL_NON_SOURCE[@]}"; do
+              echo "  - $f"
+            done
+            {
+              echo "### :no_entry: Docs-Only PR Uses Releasable Commit Type"
+              echo ""
+              echo "PR #${PR_NUMBER} uses releasable commit type \`${PR_TYPE}\` with \`enforce-docs-non-releasable: true\`, but only modifies documentation/Markdown files."
+              echo "Use \`docs(...)\` or \`chore(...)\` instead so downstream releases are not triggered unnecessarily."
+              echo ""
+              echo "Changed file(s):"
+              for f in "${ALL_NON_SOURCE[@]}"; do
+                echo "- \`$f\`"
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "::warning::PR modifies only documentation/Markdown files with a releasable commit type. Consider using docs(...) or chore(...) unless Markdown files are a versioned deliverable for this repository."
+          {
+            echo "### :warning: Docs-Only PR Uses Releasable Commit Type"
+            echo ""
+            echo "PR #${PR_NUMBER} uses releasable commit type \`${PR_TYPE}\`, but only modifies documentation/Markdown files."
+            echo "Consider using \`docs(...)\` or \`chore(...)\` unless Markdown files are a versioned deliverable for this repository."
+            echo ""
+            echo "Changed file(s):"
+            for f in "${ALL_NON_SOURCE[@]}"; do
+              echo "- \`$f\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
