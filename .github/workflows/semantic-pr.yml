@@ -1,7 +1,7 @@
 name: "Semantic PR Title Check"
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
@@ -100,7 +100,8 @@ jobs:
           ENFORCE_DOCS: ${{ inputs.enforce-docs-non-releasable }}
         run: |
           shopt -s nocasematch
-          if [[ ! "$PR_TITLE" =~ ^(feat|fix|perf|refactor)(\([^)]+\))?: ]]; then
+          RELEASABLE_TITLE_RE='^(feat|fix|perf|refactor)(\([^)]+\))?:'
+          if [[ ! "$PR_TITLE" =~ $RELEASABLE_TITLE_RE ]]; then
             echo "PR title uses a non-releasable or breaking type; skipping non-source path check."
             exit 0
           fi

@@ -6325,3 +6325,127 @@ func TestSemanticPRNonSourceGuard(t *testing.T) {
 		t.Errorf("Enforce Non-Source PR Commit Types run block must pass all GitHub context via env: instead of interpolating ${{ ... }} directly")
 	}
 }
+
+func extractWorkflowStepRunScript(t *testing.T, workflowContent, stepName string) string {
+	t.Helper()
+
+	lines := strings.Split(workflowContent, "\n")
+	stepMarker := "- name: " + stepName
+	stepIdx := -1
+	for i, line := range lines {
+		if strings.TrimSpace(line) == stepMarker {
+			stepIdx = i
+			break
+		}
+	}
+	if stepIdx == -1 {
+		t.Fatalf("workflow missing step %q", stepName)
+	}
+
+	runIdx := -1
+	runIndent := 0
+	for i := stepIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trimmed, "- name:") {
+			break
+		}
+		if trimmed == "run: |" {
+			runIdx = i
+			runIndent = len(lines[i]) - len(strings.TrimLeft(lines[i], " "))
+			break
+		}
+	}
+	if runIdx == -1 {
+		t.Fatalf("step %q missing run: | block", stepName)
+	}
+
+	var scriptLines []string
+	bodyIndent := -1
+	for i := runIdx + 1; i < len(lines); i++ {
+		line := lines[i]
+		if strings.TrimSpace(line) == "" {
+			scriptLines = append(scriptLines, "")
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if indent <= runIndent {
+			break
+		}
+		if bodyIndent == -1 {
+			bodyIndent = indent
+		}
+		if len(line) >= bodyIndent {
+			scriptLines = append(scriptLines, line[bodyIndent:])
+		} else {
+			scriptLines = append(scriptLines, strings.TrimLeft(line, " "))
+		}
+	}
+
+	script := strings.TrimSpace(strings.Join(scriptLines, "\n"))
+	if script == "" {
+		t.Fatalf("step %q run: | block is empty", stepName)
+	}
+	return script + "\n"
+}
+
+func TestSemanticPRWorkflowBashSyntax(t *testing.T) {
+	path := filepath.Join(".github", "workflows", "semantic-pr.yml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("Failed to read %s: %v", path, err)
+	}
+
+	script := extractWorkflowStepRunScript(t, string(data), "Enforce Non-Source PR Commit Types")
+
+	syntaxCmd := exec.Command("bash", "-n")
+	syntaxCmd.Stdin = strings.NewReader(script)
+	if out, err := syntaxCmd.CombinedOutput(); err != nil {
+		t.Fatalf("bash -n failed for Enforce Non-Source PR Commit Types script: %v\nOutput:\n%s", err, string(out))
+	}
+
+	binDir := t.TempDir()
+	ghStub := filepath.Join(binDir, "gh")
+	if err := os.WriteFile(ghStub, []byte("#!/bin/sh\necho 'src/main.go'\n"), 0755); err != nil {
+		t.Fatalf("Failed to write gh stub: %v", err)
+	}
+	summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
+
+	cases := []struct {
+		title          string
+		wantReleasable bool
+	}{
+		{title: "feat(profiles): add bazzite", wantReleasable: true},
+		{title: "fix: bug", wantReleasable: true},
+		{title: "docs: update readme", wantReleasable: false},
+		{title: "chore(ci): bump", wantReleasable: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.title, func(t *testing.T) {
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"PR_TITLE="+tc.title,
+				"PR_NUMBER=1",
+				"REPO_SLUG=owner/repo",
+				"ENFORCE_DOCS=false",
+				"GITHUB_STEP_SUMMARY="+summaryFile,
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("script execution failed for PR_TITLE=%q: %v\nOutput:\n%s", tc.title, err, string(out))
+			}
+
+			got := string(out)
+			if tc.wantReleasable {
+				if !strings.Contains(got, "Confirmed: PR modifies source files") {
+					t.Errorf("PR_TITLE=%q expected releasable title match (Confirmed: PR modifies source files), got:\n%s", tc.title, got)
+				}
+			} else {
+				if !strings.Contains(got, "skipping non-source path check") {
+					t.Errorf("PR_TITLE=%q expected non-releasable title rejection (skipping non-source path check), got:\n%s", tc.title, got)
+				}
+			}
+		})
+	}
+}
