@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.1 (2026-12-11)
+
+### Bug Fixes
+
+* **workflows:** switch consumer semantic-pr template to pull_request (#58) (9be11ba)
+* **ci:** store semantic-pr bash regex in variable (#56) (228b188)
+
 ## 1.8.0 (2026-12-02)
 
 ### Features
