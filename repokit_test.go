@@ -4774,6 +4774,85 @@ func TestWaitForSyncPRs(t *testing.T) {
 			t.Errorf("Expected PR #15 populated in result, got: %+v", res)
 		}
 	})
+
+	t.Run("stalled_auto_merge_recovers_via_direct_merge", func(t *testing.T) {
+		oldGrace := SyncPRStalledAutoMergeGrace
+		SyncPRStalledAutoMergeGrace = 15 * time.Millisecond
+		defer func() { SyncPRStalledAutoMergeGrace = oldGrace }()
+
+		prs := []SyncPRInfo{
+			{Slug: "org/repo-stalled", Branch: "bot/repokit-sync"},
+		}
+		var viewCount int
+		var directMergeCalled bool
+		var mergeArgs []string
+
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			if len(args) >= 6 && args[0] == "gh" && args[1] == "pr" && args[2] == "view" {
+				viewCount++
+				return `{"number": 21, "url": "https://github.com/org/repo-stalled/pull/21", "state": "OPEN", "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledAt": "2026-12-11T00:00:00Z"}, "statusCheckRollup": [{"name": "ci / test", "status": "COMPLETED", "conclusion": "SUCCESS"}]}`, "", 0, nil
+			}
+			if len(args) >= 3 && args[0] == "gh" && args[1] == "pr" && args[2] == "merge" {
+				directMergeCalled = true
+				mergeArgs = args
+				return "", "", 0, nil
+			}
+			return defaultCommandRunner(args, dir, input)
+		}
+
+		res, err := WaitForSyncPRs(prs, 500*time.Millisecond)
+		if err != nil {
+			t.Fatalf("Expected stalled auto-merge PR to recover via direct merge, got error: %v", err)
+		}
+		if viewCount < 2 {
+			t.Errorf("Expected multiple polls while waiting for stalled auto-merge grace period, got %d", viewCount)
+		}
+		if !directMergeCalled {
+			t.Fatalf("Expected direct gh pr merge fallback to be called")
+		}
+		if testHasArg(mergeArgs, "--auto") {
+			t.Errorf("Expected direct merge fallback not to pass --auto, got: %v", mergeArgs)
+		}
+		if !testHasArg(mergeArgs, "--squash") || !testHasArg(mergeArgs, "--delete-branch") || !testHasArgPair(mergeArgs, "--repo", "org/repo-stalled") {
+			t.Errorf("Expected --squash --delete-branch --repo org/repo-stalled in merge args, got: %v", mergeArgs)
+		}
+		if len(res) != 1 || res[0].PRNumber != 21 {
+			t.Errorf("Expected PR #21 populated in result, got: %+v", res)
+		}
+	})
+
+	t.Run("stalled_auto_merge_direct_merge_failure_graceful", func(t *testing.T) {
+		oldGrace := SyncPRStalledAutoMergeGrace
+		SyncPRStalledAutoMergeGrace = 15 * time.Millisecond
+		defer func() { SyncPRStalledAutoMergeGrace = oldGrace }()
+
+		prs := []SyncPRInfo{
+			{Slug: "org/repo-stalled-fail", Branch: "bot/repokit-sync"},
+		}
+		var directMergeAttempts int
+
+		CommandRunner = func(args []string, dir string, input string) (string, string, int, error) {
+			if len(args) >= 6 && args[0] == "gh" && args[1] == "pr" && args[2] == "view" {
+				return `{"number": 22, "url": "https://github.com/org/repo-stalled-fail/pull/22", "state": "OPEN", "mergeStateStatus": "CLEAN", "autoMergeRequest": {"enabledAt": "2026-12-11T00:00:00Z"}, "statusCheckRollup": [{"name": "ci / test", "status": "COMPLETED", "conclusion": "SUCCESS"}]}`, "", 0, nil
+			}
+			if len(args) >= 3 && args[0] == "gh" && args[1] == "pr" && args[2] == "merge" {
+				directMergeAttempts++
+				return "", "Pull request is not mergeable", 1, nil
+			}
+			return defaultCommandRunner(args, dir, input)
+		}
+
+		_, err := WaitForSyncPRs(prs, 80*time.Millisecond)
+		if err == nil {
+			t.Fatalf("Expected error when stalled auto-merge direct merge fallback fails and times out")
+		}
+		if !strings.Contains(err.Error(), "org/repo-stalled-fail") {
+			t.Errorf("Expected error to mention org/repo-stalled-fail, got: %v", err)
+		}
+		if directMergeAttempts != 1 {
+			t.Errorf("Expected direct merge fallback to be attempted exactly once, got %d", directMergeAttempts)
+		}
+	})
 }
 
 func testHasArg(cmdArgs []string, flag string) bool {
@@ -6172,23 +6251,27 @@ func TestDependabotAutoMergeWorkflow(t *testing.T) {
 		}
 		content := string(data)
 
-		if strings.Contains(content, "actions/checkout") {
-			t.Errorf("%s must NOT run actions/checkout under pull_request_target", path)
+		for _, forbidden := range []string{"actions/checkout", "pull_request_target"} {
+			if strings.Contains(content, forbidden) {
+				t.Errorf("%s must NOT contain %s", path, forbidden)
+			}
 		}
 
 		required := []string{
 			"workflow_call:",
 			"dependabot-auto-merge:",
-			"github.event_name == 'pull_request_target'",
-			"github.actor == 'dependabot[bot]'",
+			"github.event_name == 'workflow_run'",
+			"github.event.workflow_run.event == 'pull_request'",
+			"github.event.workflow_run.conclusion == 'success'",
+			"github.event.workflow_run.actor.login == 'dependabot[bot]'",
 			"github.repository != 'Cooper-Wallace/repokit'",
 			"!endsWith(github.repository, '/repokit')",
 			"contents: write",
 			"pull-requests: write",
-			"uses: dependabot/fetch-metadata@v2",
-			"steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'",
-			"steps.metadata.outputs.update-type != 'version-update:semver-patch' && steps.metadata.outputs.update-type != 'version-update:semver-minor'",
+			"steps.metadata.outputs.pr-url != '' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')",
+			"steps.metadata.outputs.pr-url != '' && steps.metadata.outputs.update-type != 'version-update:semver-patch' && steps.metadata.outputs.update-type != 'version-update:semver-minor'",
 			`gh pr merge --auto --squash --delete-branch "$PR_URL"`,
+			`gh pr merge --squash --delete-branch "$PR_URL"`,
 		}
 		for _, needle := range required {
 			if !strings.Contains(content, needle) {
@@ -6198,17 +6281,184 @@ func TestDependabotAutoMergeWorkflow(t *testing.T) {
 	})
 
 	t.Run("caller_template_constant", func(t *testing.T) {
+		if strings.Contains(WorkflowDependabotAutoMerge, "pull_request_target") {
+			t.Errorf("WorkflowDependabotAutoMerge must NOT contain pull_request_target")
+		}
 		for _, needle := range []string{
-			"pull_request_target:",
+			"workflow_run:",
+			`workflows: ["CI"]`,
 			"contents: write",
 			"pull-requests: write",
-			"if: github.actor == 'dependabot[bot]'",
+			"github.event.workflow_run.event == 'pull_request'",
+			"github.event.workflow_run.conclusion == 'success'",
+			"github.event.workflow_run.actor.login == 'dependabot[bot]'",
 			"uses: Cooper-Wallace/repokit/.github/workflows/reusable-dependabot-automerge.yml@v1",
 		} {
 			if !strings.Contains(WorkflowDependabotAutoMerge, needle) {
 				t.Errorf("WorkflowDependabotAutoMerge constant missing %s", needle)
 			}
 		}
+	})
+
+	t.Run("reusable_workflow_bash_syntax_and_semver_classification", func(t *testing.T) {
+		path := filepath.Join(".github", "workflows", "reusable-dependabot-automerge.yml")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("Failed to read %s: %v", path, err)
+		}
+		content := string(data)
+
+		stepNames := []string{
+			"Resolve Dependabot PR and classify update",
+			"Enable CI-gated auto-merge for patch/minor updates",
+			"Hold major or unclassified updates for manual human review",
+		}
+		scripts := make(map[string]string, len(stepNames))
+		for _, stepName := range stepNames {
+			script := extractWorkflowStepRunScript(t, content, stepName)
+			scripts[stepName] = script
+
+			syntaxCmd := exec.Command("bash", "-n")
+			syntaxCmd.Stdin = strings.NewReader(script)
+			if out, err := syntaxCmd.CombinedOutput(); err != nil {
+				t.Fatalf("bash -n failed for step %q: %v\nOutput:\n%s", stepName, err, string(out))
+			}
+		}
+
+		resolveScript := scripts["Resolve Dependabot PR and classify update"]
+		cases := []struct {
+			name           string
+			mockPRJSON     string
+			wantPRURL      string
+			wantUpdateType string
+		}{
+			{
+				name:           "patch_update",
+				mockPRJSON:     `{"url":"https://github.com/org/repo/pull/10","title":"Bump github.com/pkg/errors from 0.9.1 to 0.9.2"}`,
+				wantPRURL:      "https://github.com/org/repo/pull/10",
+				wantUpdateType: "version-update:semver-patch",
+			},
+			{
+				name:           "patch_update_with_v_prefix_case_insensitive",
+				mockPRJSON:     `{"url":"https://github.com/org/repo/pull/11","title":"Bump actions/checkout FROM V4.1.0 to v4.1.1"}`,
+				wantPRURL:      "https://github.com/org/repo/pull/11",
+				wantUpdateType: "version-update:semver-patch",
+			},
+			{
+				name:           "minor_update",
+				mockPRJSON:     `{"url":"https://github.com/org/repo/pull/12","title":"Bump actions/setup-go from 5.0.0 to 5.1.0"}`,
+				wantPRURL:      "https://github.com/org/repo/pull/12",
+				wantUpdateType: "version-update:semver-minor",
+			},
+			{
+				name:           "minor_update_two_segment",
+				mockPRJSON:     `{"url":"https://github.com/org/repo/pull/13","title":"Bump foo from 1.2 to 1.3"}`,
+				wantPRURL:      "https://github.com/org/repo/pull/13",
+				wantUpdateType: "version-update:semver-minor",
+			},
+			{
+				name:           "major_update",
+				mockPRJSON:     `{"url":"https://github.com/org/repo/pull/14","title":"Bump golang.org/x/net from 1.2.3 to 2.0.0"}`,
+				wantPRURL:      "https://github.com/org/repo/pull/14",
+				wantUpdateType: "version-update:semver-major",
+			},
+			{
+				name:           "unparseable_title_fail_closed",
+				mockPRJSON:     `{"url":"https://github.com/org/repo/pull/15","title":"chore(deps): refresh lockfiles"}`,
+				wantPRURL:      "https://github.com/org/repo/pull/15",
+				wantUpdateType: "unknown",
+			},
+			{
+				name:           "no_open_dependabot_pr",
+				mockPRJSON:     "",
+				wantPRURL:      "",
+				wantUpdateType: "none",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir := t.TempDir()
+				ghStub := filepath.Join(binDir, "gh")
+				stubBody := "#!/bin/sh\nprintf '%s\\n' \"$MOCK_PR_JSON\"\n"
+				if tc.mockPRJSON == "" {
+					stubBody = "#!/bin/sh\nexit 0\n"
+				}
+				if err := os.WriteFile(ghStub, []byte(stubBody), 0755); err != nil {
+					t.Fatalf("Failed to write gh stub: %v", err)
+				}
+				outputFile := filepath.Join(t.TempDir(), "github-output.txt")
+
+				cmd := exec.Command("bash", "-c", resolveScript)
+				cmd.Env = append(os.Environ(),
+					"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+					"GH_TOKEN=test-token",
+					"REPO_SLUG=org/repo",
+					"HEAD_SHA=deadbeef",
+					"MOCK_PR_JSON="+tc.mockPRJSON,
+					"GITHUB_OUTPUT="+outputFile,
+				)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("resolve script failed: %v\nOutput:\n%s", err, string(out))
+				}
+
+				gotBytes, err := os.ReadFile(outputFile)
+				if err != nil {
+					t.Fatalf("Failed to read GITHUB_OUTPUT: %v", err)
+				}
+				got := string(gotBytes)
+				wantURL := "pr-url=" + tc.wantPRURL
+				wantType := "update-type=" + tc.wantUpdateType
+				if !strings.Contains(got, wantURL+"\n") {
+					t.Errorf("Expected %q in GITHUB_OUTPUT, got:\n%s", wantURL, got)
+				}
+				if !strings.Contains(got, wantType+"\n") {
+					t.Errorf("Expected %q in GITHUB_OUTPUT, got:\n%s", wantType, got)
+				}
+			})
+		}
+
+		t.Run("merge_step_falls_back_to_direct_squash_when_auto_fails", func(t *testing.T) {
+			binDir := t.TempDir()
+			ghStub := filepath.Join(binDir, "gh")
+			stubScript := `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "--auto" ]; then
+    echo "Pull request is in clean status" >&2
+    exit 1
+  fi
+done
+echo "merged directly: $*"
+`
+			if err := os.WriteFile(ghStub, []byte(stubScript), 0755); err != nil {
+				t.Fatalf("Failed to write gh stub: %v", err)
+			}
+			summaryFile := filepath.Join(t.TempDir(), "step-summary.md")
+			mergeScript := scripts["Enable CI-gated auto-merge for patch/minor updates"]
+
+			cmd := exec.Command("bash", "-c", mergeScript)
+			cmd.Env = append(os.Environ(),
+				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"PR_URL=https://github.com/org/repo/pull/10",
+				"GH_TOKEN=test-token",
+				"UPDATE_TYPE=version-update:semver-patch",
+				"GITHUB_STEP_SUMMARY="+summaryFile,
+			)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("merge script fallback failed: %v\nOutput:\n%s", err, string(out))
+			}
+			if !strings.Contains(string(out), "merged directly:") {
+				t.Errorf("Expected direct merge fallback output, got:\n%s", string(out))
+			}
+			summary, err := os.ReadFile(summaryFile)
+			if err != nil {
+				t.Fatalf("Failed to read step summary: %v", err)
+			}
+			if !strings.Contains(string(summary), "version-update:semver-patch") {
+				t.Errorf("Expected update type in step summary, got:\n%s", string(summary))
+			}
+		})
 	})
 
 	t.Run("scaffold_templates_consumer_vs_hub", func(t *testing.T) {
