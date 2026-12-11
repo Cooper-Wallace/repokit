@@ -149,7 +149,7 @@ fi
 	WorkflowSemanticPR = `name: "Semantic PR Title Check"
 
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited

@@ -562,8 +562,11 @@ func TestSemanticPRWorkflowPushGuard(t *testing.T) {
 	if !strings.Contains(WorkflowSemanticPR, guard) {
 		t.Errorf("WorkflowSemanticPR constant missing push guard: %s", guard)
 	}
+	if strings.Contains(WorkflowSemanticPR, "pull_request_target:") {
+		t.Errorf("WorkflowSemanticPR constant must not use pull_request_target: trigger")
+	}
 	for _, needle := range []string{
-		"pull_request_target:",
+		"pull_request:",
 		"workflow_call:",
 		"pull-requests: read",
 		"validate-pr:",
@@ -582,6 +585,9 @@ func TestSemanticPRWorkflowPushGuard(t *testing.T) {
 			content := string(contentBytes)
 			if !strings.Contains(content, guard) {
 				t.Errorf(".github/workflows/semantic-pr.yml missing push guard: %s", guard)
+			}
+			if strings.Contains(content, "pull_request_target:") {
+				t.Errorf(".github/workflows/semantic-pr.yml must not use pull_request_target: trigger")
 			}
 		}
 	}
