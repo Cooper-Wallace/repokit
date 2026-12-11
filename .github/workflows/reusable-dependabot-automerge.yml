@@ -6,30 +6,89 @@ on:
 jobs:
   dependabot-auto-merge:
     name: "Dependabot Auto-Merge (Patch/Minor)"
-    if: github.event_name == 'pull_request_target' && github.actor == 'dependabot[bot]' && github.repository != 'Cooper-Wallace/repokit' && !endsWith(github.repository, '/repokit')
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]' && github.repository != 'Cooper-Wallace/repokit' && !endsWith(github.repository, '/repokit')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - name: Fetch Dependabot metadata
+      - name: Resolve Dependabot PR and classify update
         id: metadata
-        uses: dependabot/fetch-metadata@v2
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          pr_json="$(gh api "repos/${REPO_SLUG}/commits/${HEAD_SHA}/pulls" --jq '[.[] | select(.state == "open" and .user.login == "dependabot[bot]") | {url: .html_url, title: .title}] | .[0] // empty')"
+          if [ -z "$pr_json" ]; then
+            echo "No open Dependabot PR found for commit ${HEAD_SHA}."
+            {
+              echo "pr-url="
+              echo "update-type=none"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          pr_url="$(printf '%s\n' "$pr_json" | jq -r '.url // empty')"
+          pr_title="$(printf '%s\n' "$pr_json" | jq -r '.title // empty')"
+          if [ -z "$pr_url" ]; then
+            echo "No open Dependabot PR URL found for commit ${HEAD_SHA}."
+            {
+              echo "pr-url="
+              echo "update-type=none"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          update_type="unknown"
+          semver_regex='from v?([0-9]+)\.([0-9]+)(\.([0-9]+))? to v?([0-9]+)\.([0-9]+)(\.([0-9]+))?'
+          shopt -s nocasematch
+          if [[ "$pr_title" =~ $semver_regex ]]; then
+            old_major="${BASH_REMATCH[1]}"
+            old_minor="${BASH_REMATCH[2]}"
+            old_patch="${BASH_REMATCH[4]:-0}"
+            new_major="${BASH_REMATCH[5]}"
+            new_minor="${BASH_REMATCH[6]}"
+            new_patch="${BASH_REMATCH[8]:-0}"
+
+            if (( 10#$new_major != 10#$old_major )); then
+              update_type="version-update:semver-major"
+            elif (( 10#$new_minor > 10#$old_minor )); then
+              update_type="version-update:semver-minor"
+            elif (( 10#$new_minor == 10#$old_minor && 10#$new_patch > 10#$old_patch )); then
+              update_type="version-update:semver-patch"
+            else
+              update_type="unknown"
+            fi
+          fi
+          shopt -u nocasematch
+
+          echo "Resolved Dependabot PR: ${pr_url} (title: ${pr_title}, update-type: ${update_type})"
+          {
+            echo "pr-url=${pr_url}"
+            echo "update-type=${update_type}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Enable CI-gated auto-merge for patch/minor updates
-        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        if: steps.metadata.outputs.pr-url != '' && (steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor')
         env:
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_URL: ${{ steps.metadata.outputs.pr-url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
         run: |
-          gh pr merge --auto --squash --delete-branch "$PR_URL"
-          echo "Enabled CI-gated squash auto-merge for Dependabot ${UPDATE_TYPE} update." >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          if gh pr merge --auto --squash --delete-branch "$PR_URL"; then
+            echo "Enabled CI-gated squash auto-merge for Dependabot ${UPDATE_TYPE} update." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Auto-merge could not be enabled (PR may already be in clean status); attempting direct squash merge."
+            gh pr merge --squash --delete-branch "$PR_URL"
+            echo "Merged Dependabot ${UPDATE_TYPE} update directly via squash merge." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Hold major updates for manual human review
-        if: steps.metadata.outputs.update-type != 'version-update:semver-patch' && steps.metadata.outputs.update-type != 'version-update:semver-minor'
+      - name: Hold major or unclassified updates for manual human review
+        if: steps.metadata.outputs.pr-url != '' && steps.metadata.outputs.update-type != 'version-update:semver-patch' && steps.metadata.outputs.update-type != 'version-update:semver-minor'
         env:
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
         run: |
