@@ -62,12 +62,12 @@ For solo developers, engineers, and researchers, pushing directly to `main` with
 
 ## Ecosystem Integration
 
-`gh-standardise` acts as **Layer 3 (Remote DevOps Governance)** within the 4-layer modular workstation stack:
+`repokit` acts as **Layer 3 (Remote DevOps Governance)** within the 4-layer modular workstation stack:
 
-- **Layer 0 (`riced-kubuntu-os`)**: Kubuntu OS, KDE Plasma 6 desktop configuration, and hardware pipelines.
-- **Layer 1 (`workstation-setup`)**: Cross-platform developer toolchains (`uv`, `node`/`fnm`, `rustup`) and shell environments across Linux, macOS, and Windows.
-- **Layer 2 (`antigravity-standardise`)**: AI pair programmer harness permissions, global agent directives (`AGENTS.md`), MCP servers, and autonomous workflows.
-- **Layer 3 (`gh-standardise`)**: Remote GitHub repository rulesets, squash-and-merge enforcement, and semantic PR CI quality gates.
+- **Layer 0 (`riced-linux` & `server-setup`)**: Multi-distro desktop provisioning (Kubuntu LTS / Bazzite Desktop, KDE Plasma 6) and headless Ubuntu Server LTS provisioning.
+- **Layer 1 (`workstation-setup`)**: Cross-platform developer toolchains (`uv`, `node`/`fnm`, Go, Docker, Kubernetes) and shell environments across Linux, macOS, and Windows.
+- **Layer 2 (`agentkit`)**: AI pair programmer harness permissions, global agent directives (`AGENTS.md`), MCP servers, OS-native wake-lock applets, and autonomous workflows.
+- **Layer 3 (`repokit`)**: Remote GitHub repository rulesets, squash-and-merge enforcement, central CI/release automation, and semantic PR quality gates.
 
 ---
 
@@ -114,9 +114,9 @@ repokit audit /path/to/project
 
 Example audit output:
 ```text
-Auditing Repository Standards: /home/cooper/Projects/riced-kubuntu-os
+Auditing Repository Standards: $HOME/Projects/riced-linux
 
-GitHub Repository: Cooper-Wallace/riced-kubuntu-os
+GitHub Repository: Cooper-Wallace/riced-linux
 
 GitHub Remote Governance Standards:
   ✔ Squash & Merge Enabled

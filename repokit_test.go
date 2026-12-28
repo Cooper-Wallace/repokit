@@ -6705,3 +6705,50 @@ func TestSemanticPRWorkflowBashSyntax(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditArchetypeStructureGoModularCLILayout(t *testing.T) {
+	t.Run("accepts modular cli/cmd and cli/internal layout", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/agentkit\n\ngo 1.23\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".goreleaser.yaml"), []byte("version: 2\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "cli", "cmd", "agentkit"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "cli", "internal", "audit"), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		checks := AuditArchetypeStructure(root, "go")
+		if len(checks) != 4 {
+			t.Fatalf("expected 4 Go archetype checks, got %d", len(checks))
+		}
+		for _, chk := range checks {
+			if !chk.Passed {
+				t.Errorf("expected check %q to pass for modular cli/ layout", chk.Label)
+			}
+		}
+	})
+
+	t.Run("fails when both root and cli package directories are absent", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/empty\n\ngo 1.23\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		checks := AuditArchetypeStructure(root, "go")
+		passedByLabel := make(map[string]bool, len(checks))
+		for _, chk := range checks {
+			passedByLabel[chk.Label] = chk.Passed
+		}
+		if passedByLabel["Go: 'cmd/' directory"] {
+			t.Errorf("expected Go cmd/ check to fail when neither cmd/ nor cli/cmd/ exists")
+		}
+		if passedByLabel["Go: 'internal/' directory or package layout"] {
+			t.Errorf("expected Go internal/ check to fail when no package directory exists")
+		}
+	})
+}
