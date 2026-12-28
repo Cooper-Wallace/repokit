@@ -169,11 +169,10 @@ jobs:
 	WorkflowDependabotAutoMerge = `name: "Dependabot Auto-Merge"
 
 on:
-  pull_request_target:
+  workflow_run:
+    workflows: ["CI"]
     types:
-      - opened
-      - reopened
-      - synchronize
+      - completed
 
 permissions:
   contents: write
@@ -181,7 +180,7 @@ permissions:
 
 jobs:
   dependabot-automerge:
-    if: github.actor == 'dependabot[bot]'
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.actor.login == 'dependabot[bot]'
     uses: Cooper-Wallace/repokit/.github/workflows/reusable-dependabot-automerge.yml@v1
 `
 
@@ -1954,6 +1953,10 @@ type SyncPRInfo struct {
 // SyncPRPollInterval is the duration between poll attempts in WaitForSyncPRs.
 var SyncPRPollInterval = 10 * time.Second
 
+// SyncPRStalledAutoMergeGrace is how long WaitForSyncPRs waits for GitHub's native auto-merge
+// to complete once a PR is OPEN, CLEAN, and all checks have completed before falling back to a direct merge.
+var SyncPRStalledAutoMergeGrace = 60 * time.Second
+
 // PropagateOptions is an alias for ConfigureOptions for backward compatibility.
 type PropagateOptions = ConfigureOptions
 
@@ -3023,6 +3026,7 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 		failureReason        string
 		autoMergeRetried     bool
 		directMergeAttempted bool
+		cleanSince           time.Time
 	}
 
 	statuses := make([]prTrackStatus, len(prs))
@@ -3138,8 +3142,8 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 			}
 
 			allChecksCompleted := len(prView.StatusCheckRollup) > 0 && !hasPendingCheck
-			if stateUpper == "OPEN" && prView.AutoMergeRequest == nil && prView.MergeStateStatus != "" {
-				if strings.EqualFold(prView.MergeStateStatus, "CLEAN") && allChecksCompleted {
+			if stateUpper == "OPEN" && strings.EqualFold(prView.MergeStateStatus, "CLEAN") && allChecksCompleted {
+				if prView.AutoMergeRequest == nil {
 					if !statuses[i].directMergeAttempted {
 						statuses[i].directMergeAttempted = true
 						detail, mergeErr := mergeSyncPRDirectly(statuses[i].info.Slug, statuses[i].info.Branch, "")
@@ -3150,7 +3154,28 @@ func WaitForSyncPRs(prs []SyncPRInfo, timeout time.Duration) ([]SyncPRInfo, erro
 						}
 						LogWarn("[%s] Direct merge fallback failed for PR #%d: %s", statuses[i].info.Slug, statuses[i].info.PRNumber, detail)
 					}
-				} else if !statuses[i].autoMergeRetried {
+				} else {
+					if statuses[i].cleanSince.IsZero() {
+						statuses[i].cleanSince = time.Now()
+					}
+					grace := SyncPRStalledAutoMergeGrace
+					if grace < 0 {
+						grace = 60 * time.Second
+					}
+					if !statuses[i].directMergeAttempted && time.Since(statuses[i].cleanSince) >= grace {
+						statuses[i].directMergeAttempted = true
+						detail, mergeErr := mergeSyncPRDirectly(statuses[i].info.Slug, statuses[i].info.Branch, "")
+						if mergeErr == nil {
+							statuses[i].merged = true
+							LogSuccess("[%s] Downstream PR #%d merged directly after stalled auto-merge: %s", statuses[i].info.Slug, statuses[i].info.PRNumber, statuses[i].info.PRURL)
+							continue
+						}
+						LogWarn("[%s] Direct merge fallback after stalled auto-merge failed for PR #%d: %s", statuses[i].info.Slug, statuses[i].info.PRNumber, detail)
+					}
+				}
+			} else {
+				statuses[i].cleanSince = time.Time{}
+				if stateUpper == "OPEN" && prView.AutoMergeRequest == nil && prView.MergeStateStatus != "" && !statuses[i].autoMergeRetried {
 					statuses[i].autoMergeRetried = true
 					mergedDirectly, mergeErr := EnableOrMergeSyncPR(statuses[i].info.Slug, statuses[i].info.Branch, "")
 					if mergeErr == nil && mergedDirectly {
