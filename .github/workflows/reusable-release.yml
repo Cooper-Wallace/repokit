@@ -1,0 +1,147 @@
+name: "Reusable Universal Release Router"
+
+on:
+  workflow_call:
+    inputs:
+      staging-branch:
+        description: "Candidate staging branch (default: release-staging)"
+        required: false
+        type: string
+        default: "release-staging"
+      target-branch:
+        description: "Target branch for release promotion (default: main)"
+        required: false
+        type: string
+        default: "main"
+      go-version:
+        description: "Go version when Go archetype is detected"
+        required: false
+        type: string
+        default: "1.23"
+      python-version:
+        description: "Python version when Python archetype is detected"
+        required: false
+        type: string
+        default: "3.11"
+      node-version:
+        description: "Node.js version when TypeScript archetype is detected"
+        required: false
+        type: string
+        default: "20"
+      is-web-extension:
+        description: "Force web-extension zip packaging for TypeScript releases"
+        required: false
+        type: boolean
+        default: false
+      dist-dir:
+        description: "Build output directory for TypeScript releases"
+        required: false
+        type: string
+        default: "dist"
+
+jobs:
+  release-stage:
+    name: "Semantic Release Gate"
+    permissions:
+      contents: write
+      pull-requests: write
+      statuses: write
+      actions: write
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-prep.yml@v1
+    secrets: inherit
+    with:
+      staging-branch: ${{ inputs.staging-branch }}
+      target-branch: ${{ inputs.target-branch }}
+
+  detect:
+    name: "Detect Release Archetype"
+    needs: release-stage
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      archetype: ${{ steps.detect.outputs.archetype }}
+      is-web-extension: ${{ steps.detect.outputs.is-web-extension }}
+    steps:
+      - name: Checkout tagged release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-stage.outputs.tag_name }}
+
+      - name: Detect repository release archetype
+        id: detect
+        run: |
+          set -euo pipefail
+          if [ -f "go.mod" ]; then
+            archetype="go"
+          elif [ -f "pyproject.toml" ] || [ -f "setup.py" ] || [ -f "requirements.txt" ]; then
+            archetype="python"
+          elif [ -f "pom.xml" ] || [ -f "build.gradle" ]; then
+            archetype="java"
+          elif [ -f "tsconfig.json" ] || [ -f "package.json" ]; then
+            archetype="typescript"
+          else
+            archetype="bash"
+          fi
+
+          is_ext="${{ inputs.is-web-extension }}"
+          if [ "${archetype}" = "typescript" ] && [ "${is_ext}" != "true" ]; then
+            if [ -f "manifest.json" ] || [ -f "public/manifest.json" ] || [ -f "src/manifest.json" ]; then
+              is_ext="true"
+            fi
+          fi
+
+          echo "archetype=${archetype}" >> "$GITHUB_OUTPUT"
+          echo "is-web-extension=${is_ext}" >> "$GITHUB_OUTPUT"
+          echo "Detected release archetype: \`${archetype}\` (web-extension: \`${is_ext}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+  package-go:
+    name: "Package & Upload Go Assets"
+    needs: [release-stage, detect]
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' && needs.detect.outputs.archetype == 'go' }}
+    permissions:
+      contents: write
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-go.yml@v1
+    secrets: inherit
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}
+      go-version: ${{ inputs.go-version }}
+
+  package-python:
+    name: "Package & Upload Python Assets"
+    needs: [release-stage, detect]
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' && needs.detect.outputs.archetype == 'python' }}
+    permissions:
+      contents: write
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-python.yml@v1
+    secrets: inherit
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}
+      python-version: ${{ inputs.python-version }}
+
+  package-typescript:
+    name: "Package & Upload TypeScript Assets"
+    needs: [release-stage, detect]
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' && needs.detect.outputs.archetype == 'typescript' }}
+    permissions:
+      contents: write
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-typescript.yml@v1
+    secrets: inherit
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}
+      node-version: ${{ inputs.node-version }}
+      is-web-extension: ${{ needs.detect.outputs.is-web-extension == 'true' }}
+      dist-dir: ${{ inputs.dist-dir }}
+
+  container-release:
+    name: "Build & Publish Container Image"
+    needs: release-stage
+    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release-docker.yml@v1
+    secrets: inherit
+    with:
+      tag-name: ${{ needs.release-stage.outputs.tag_name }}

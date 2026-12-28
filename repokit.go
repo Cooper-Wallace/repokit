@@ -184,6 +184,24 @@ jobs:
     uses: Cooper-Wallace/repokit/.github/workflows/reusable-dependabot-automerge.yml@v1
 `
 
+	GenericCIWorkflow = `name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ci:
+    uses: {{governance_slug}}/.github/workflows/reusable-ci.yml@v1
+    secrets: inherit
+`
+
 	GenericReleaseWorkflow = `name: Release
 
 on:
@@ -199,19 +217,10 @@ permissions:
   packages: write
 
 jobs:
-  release-stage:
-    name: "Semantic Release Gate"
-    uses: {{governance_slug}}/.github/workflows/reusable-release-prep.yml@v1
-    with:
-      release-type: "simple"
-
-  container-release:
-    name: "Build & Publish Container Image"
-    needs: release-stage
-    if: ${{ needs.release-stage.outputs.releases_created == 'true' }}
-    uses: {{governance_slug}}/.github/workflows/reusable-release-docker.yml@v1
-    with:
-      tag-name: ${{ needs.release-stage.outputs.tag_name }}
+  release:
+    name: "Universal Semantic Release"
+    uses: {{governance_slug}}/.github/workflows/reusable-release.yml@v1
+    secrets: inherit
 `
 
 	DefaultGitignore = `# OS Artifacts
@@ -1334,7 +1343,8 @@ func PatchCIWorkflowPRGuard(ciFile string) (bool, error) {
 }
 
 func IsGovernanceHub(repoRoot string) bool {
-	return (fileExists(filepath.Join(repoRoot, ".github", "workflows", "reusable-python.yml")) ||
+	return (fileExists(filepath.Join(repoRoot, ".github", "workflows", "reusable-ci.yml")) ||
+		fileExists(filepath.Join(repoRoot, ".github", "workflows", "reusable-python.yml")) ||
 		fileExists(filepath.Join(repoRoot, ".github", "workflows", "reusable-go.yml"))) &&
 		(fileExists(filepath.Join(repoRoot, "bin", "repokit")) ||
 			fileExists(filepath.Join(repoRoot, "cmd", "repokit", "main.go")) ||
@@ -1347,34 +1357,34 @@ func ScaffoldArchetypeCI(repoRoot string, force bool) (bool, error) {
 	}
 	archetype := DetectArchetype(repoRoot)
 	targetCI := filepath.Join(repoRoot, ".github", "workflows", "ci.yml")
-	if archetype == "" {
-		if fileExists(targetCI) && !force {
-			return PatchCIWorkflowPRGuard(targetCI)
+
+	var content string
+	if archetype != "" {
+		templatePath := fmt.Sprintf("templates/%s/.github/workflows/ci.yml", archetype)
+		if templateData, err := TemplatesFS.ReadFile(templatePath); err == nil {
+			content = string(templateData)
 		}
-		return false, nil
+	}
+	if content == "" {
+		content = GenericCIWorkflow
 	}
 
-	templatePath := fmt.Sprintf("templates/%s/.github/workflows/ci.yml", archetype)
-	templateData, err := TemplatesFS.ReadFile(templatePath)
-	if err == nil && (!fileExists(targetCI) || force) {
+	if !fileExists(targetCI) || force {
 		if err := os.MkdirAll(filepath.Dir(targetCI), 0755); err != nil {
 			return false, err
 		}
-		content := string(templateData)
 		content = strings.ReplaceAll(content, "{{governance_slug}}", DefaultGovernanceRepo)
 		if err := WriteFileAtomic(targetCI, []byte(content), 0644); err != nil {
 			return false, err
 		}
 		LogSuccess("Scaffolded CI workflow calling central repokit workflows (.github/workflows/ci.yml)")
 		return true, nil
-	} else if fileExists(targetCI) && !force {
-		patched, err := PatchCIWorkflowPRGuard(targetCI)
-		if patched {
-			return true, err
-		}
-		LogInfo("CI workflow already exists (use --force to overwrite).")
-		return false, nil
 	}
+	patched, err := PatchCIWorkflowPRGuard(targetCI)
+	if patched {
+		return true, err
+	}
+	LogInfo("CI workflow already exists (use --force to overwrite).")
 	return false, nil
 }
 
@@ -1688,6 +1698,7 @@ func AuditRepository(repoRoot string, archetype string, localOnly bool, remoteOn
 				if strings.Contains(relContent, "release-stage") ||
 					strings.Contains(relContent, "repokit release") ||
 					strings.Contains(relContent, "release-please") ||
+					strings.Contains(relContent, "reusable-release.yml") ||
 					strings.Contains(relContent, "reusable-release-") ||
 					strings.Contains(relContent, "action-gh-release") ||
 					strings.Contains(relContent, "goreleaser") {
