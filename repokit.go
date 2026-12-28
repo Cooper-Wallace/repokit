@@ -598,10 +598,15 @@ func AuditArchetypeStructure(repoRoot string, templateName string) []CheckItem {
 	var checks []CheckItem
 	switch archetype {
 	case "go":
+		hasCmdDir := isDir(filepath.Join(repoRoot, "cmd")) || isDir(filepath.Join(repoRoot, "cli", "cmd"))
+		hasInternalOrPkg := isDir(filepath.Join(repoRoot, "internal")) ||
+			isDir(filepath.Join(repoRoot, "pkg")) ||
+			isDir(filepath.Join(repoRoot, "cli", "internal")) ||
+			hasCmdDir
 		checks = []CheckItem{
 			{Label: "Go: 'go.mod' module definition", Passed: fileExists(filepath.Join(repoRoot, "go.mod"))},
-			{Label: "Go: 'cmd/' directory", Passed: isDir(filepath.Join(repoRoot, "cmd"))},
-			{Label: "Go: 'internal/' directory or package layout", Passed: isDir(filepath.Join(repoRoot, "internal")) || isDir(filepath.Join(repoRoot, "pkg")) || isDir(filepath.Join(repoRoot, "cmd"))},
+			{Label: "Go: 'cmd/' directory", Passed: hasCmdDir},
+			{Label: "Go: 'internal/' directory or package layout", Passed: hasInternalOrPkg},
 			{Label: "Go: '.goreleaser.yaml' release config", Passed: fileExists(filepath.Join(repoRoot, ".goreleaser.yaml")) || fileExists(filepath.Join(repoRoot, ".goreleaser.yml"))},
 		}
 	case "python":
@@ -1023,7 +1028,7 @@ func ApplyBranchRuleset(repoSlug string, defaultBranch string, requiredChecks []
 			"parameters": map[string]interface{}{
 				"strict_required_status_checks_policy": true,
 				"do_not_enforce_on_create":             false,
-				"required_status_checks":              checksPayload,
+				"required_status_checks":               checksPayload,
 			},
 		},
 	}
@@ -3576,6 +3581,7 @@ func extractReleaseNotes(content string, version string) string {
 // If CHANGELOG.md exists:
 //   - If version is specified, it extracts the section starting with ## <version> up to the next ## section or EOF.
 //   - If version is empty or not found, it extracts the first ## <version> section.
+//
 // If CHANGELOG.md is not found or empty, it returns an empty string.
 func GetReleaseNotes(repoRoot string, version string) string {
 	cleanVersion := strings.TrimSpace(version)
