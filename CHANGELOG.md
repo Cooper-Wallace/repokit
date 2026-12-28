@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.2 (2026-12-28)
+
+### Bug Fixes
+
+* **workflows:** switch dependabot auto-merge to workflow_run and recover stalled sync auto-merge (#60) (805ec78)
+
 ## 1.8.1 (2026-12-11)
 
 ### Bug Fixes
