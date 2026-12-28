@@ -1876,6 +1876,47 @@ func TestScaffoldReleaseWorkflow(t *testing.T) {
 		}
 	})
 
+	t.Run("preserves_custom_goreleaser_even_with_force", func(t *testing.T) {
+		target := t.TempDir()
+		_ = os.WriteFile(filepath.Join(target, "go.mod"), []byte("module test\n"), 0644)
+		customConfig := "version: 2\nproject_name: agentkit\nbuilds:\n  - main: ./cli/cmd/agentkit\n"
+		goreleaserPath := filepath.Join(target, ".goreleaser.yaml")
+		if err := os.WriteFile(goreleaserPath, []byte(customConfig), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		scaffolded, err := ScaffoldReleaseWorkflow(target, true)
+		if err != nil {
+			t.Fatalf("ScaffoldReleaseWorkflow(force=true) failed: %v", err)
+		}
+		if !scaffolded {
+			t.Errorf("Expected release.yml to be scaffolded with force=true")
+		}
+		got, err := os.ReadFile(goreleaserPath)
+		if err != nil {
+			t.Fatalf("Failed to read .goreleaser.yaml: %v", err)
+		}
+		if string(got) != customConfig {
+			t.Errorf("Expected custom .goreleaser.yaml to be preserved on force sync, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("preserves_alt_goreleaser_yml_on_force", func(t *testing.T) {
+		target := t.TempDir()
+		_ = os.WriteFile(filepath.Join(target, "go.mod"), []byte("module test\n"), 0644)
+		altPath := filepath.Join(target, ".goreleaser.yml")
+		if err := os.WriteFile(altPath, []byte("version: 2\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := ScaffoldReleaseWorkflow(target, true); err != nil {
+			t.Fatalf("ScaffoldReleaseWorkflow(force=true) failed: %v", err)
+		}
+		if fileExists(filepath.Join(target, ".goreleaser.yaml")) {
+			t.Errorf("Expected .goreleaser.yaml not to be created when .goreleaser.yml already exists")
+		}
+	})
+
 	t.Run("existing_no_force", func(t *testing.T) {
 		target := t.TempDir()
 		relDir := filepath.Join(target, ".github", "workflows")
