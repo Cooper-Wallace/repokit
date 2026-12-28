@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.0 (2026-12-28)
+
+### Features
+
+* **workflows:** add universal auto-detecting CI and release router workflows (#69) (421a0d8)
+
+### Bug Fixes
+
+* **audit:** support modular Go cli/ layout and scope Dependabot config (#62) (9b09227)
+
 ## 1.8.2 (2026-12-28)
 
 ### Bug Fixes
