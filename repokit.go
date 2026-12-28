@@ -1418,7 +1418,8 @@ func ScaffoldReleaseWorkflow(repoRoot string, force bool) (bool, error) {
 
 	if archetype == "go" {
 		targetGoreleaser := filepath.Join(repoRoot, ".goreleaser.yaml")
-		if !fileExists(targetGoreleaser) || force {
+		altGoreleaser := filepath.Join(repoRoot, ".goreleaser.yml")
+		if !fileExists(targetGoreleaser) && !fileExists(altGoreleaser) {
 			data, err := TemplatesFS.ReadFile("templates/go/.goreleaser.yaml")
 			if err == nil {
 				gContent := string(data)
