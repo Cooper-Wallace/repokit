@@ -1,0 +1,169 @@
+name: "Reusable Universal CI Router"
+
+on:
+  workflow_call:
+    inputs:
+      go-version:
+        description: "Go version to set up when Go archetype is detected"
+        required: false
+        type: string
+        default: "1.23"
+      python-version:
+        description: "Python version to set up when Python archetype is detected"
+        required: false
+        type: string
+        default: "3.11"
+      node-version:
+        description: "Node.js version to set up when TypeScript archetype is detected"
+        required: false
+        type: string
+        default: "20"
+      java-version:
+        description: "Java version to set up when Java archetype is detected"
+        required: false
+        type: string
+        default: "21"
+      min-coverage:
+        description: "Minimum code coverage percentage required"
+        required: false
+        type: number
+        default: 80
+
+jobs:
+  detect:
+    name: "Detect Archetype"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      archetype: ${{ steps.detect.outputs.archetype }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Detect repository archetype
+        id: detect
+        run: |
+          set -euo pipefail
+          if [ -f "go.mod" ]; then
+            archetype="go"
+          elif [ -f "pyproject.toml" ] || [ -f "setup.py" ] || [ -f "requirements.txt" ]; then
+            archetype="python"
+          elif [ -f "pom.xml" ] || [ -f "build.gradle" ]; then
+            archetype="java"
+          elif [ -f "tsconfig.json" ] || [ -f "package.json" ]; then
+            archetype="typescript"
+          else
+            archetype="bash"
+          fi
+          echo "archetype=${archetype}" >> "$GITHUB_OUTPUT"
+          echo "Detected archetype: \`${archetype}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  go:
+    name: "Go Archetype"
+    needs: detect
+    if: needs.detect.outputs.archetype == 'go'
+    permissions:
+      contents: read
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-go.yml@v1
+    secrets: inherit
+    with:
+      go-version: ${{ inputs.go-version }}
+      min-coverage: ${{ inputs.min-coverage }}
+
+  python:
+    name: "Python Archetype"
+    needs: detect
+    if: needs.detect.outputs.archetype == 'python'
+    permissions:
+      contents: read
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-python.yml@v1
+    secrets: inherit
+    with:
+      python-version: ${{ inputs.python-version }}
+      min-coverage: ${{ inputs.min-coverage }}
+
+  java:
+    name: "Java Archetype"
+    needs: detect
+    if: needs.detect.outputs.archetype == 'java'
+    permissions:
+      contents: read
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-java.yml@v1
+    secrets: inherit
+    with:
+      java-version: ${{ inputs.java-version }}
+      min-coverage: ${{ inputs.min-coverage }}
+
+  typescript:
+    name: "TypeScript Archetype"
+    needs: detect
+    if: needs.detect.outputs.archetype == 'typescript'
+    permissions:
+      contents: read
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-typescript.yml@v1
+    secrets: inherit
+    with:
+      node-version: ${{ inputs.node-version }}
+      min-coverage: ${{ inputs.min-coverage }}
+
+  bash:
+    name: "Bash Archetype"
+    needs: detect
+    if: needs.detect.outputs.archetype == 'bash'
+    permissions:
+      contents: read
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-bash.yml@v1
+    secrets: inherit
+
+  verify:
+    name: "Quality Gate / Verification"
+    needs: [detect, go, python, java, typescript, bash]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      DETECT_RESULT: ${{ needs.detect.result }}
+      ARCHETYPE: ${{ needs.detect.outputs.archetype }}
+      GO_RESULT: ${{ needs.go.result }}
+      PYTHON_RESULT: ${{ needs.python.result }}
+      JAVA_RESULT: ${{ needs.java.result }}
+      TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
+      BASH_RESULT: ${{ needs.bash.result }}
+    steps:
+      - name: Evaluate Archetype Quality Gate
+        run: |
+          set -euo pipefail
+
+          if [ "${DETECT_RESULT}" != "success" ]; then
+            echo "::error::Archetype detection failed (result: ${DETECT_RESULT})."
+            exit 1
+          fi
+
+          case "${ARCHETYPE}" in
+            go)         SELECTED_RESULT="${GO_RESULT}" ;;
+            python)     SELECTED_RESULT="${PYTHON_RESULT}" ;;
+            java)       SELECTED_RESULT="${JAVA_RESULT}" ;;
+            typescript) SELECTED_RESULT="${TYPESCRIPT_RESULT}" ;;
+            bash)       SELECTED_RESULT="${BASH_RESULT}" ;;
+            *)
+              echo "::error::Unsupported or empty detected archetype: '${ARCHETYPE}'."
+              exit 1
+              ;;
+          esac
+
+          if [ "${SELECTED_RESULT}" != "success" ]; then
+            echo "::error::Quality gate failed for detected archetype '${ARCHETYPE}' (result: ${SELECTED_RESULT})."
+            exit 1
+          fi
+
+          for res in "${GO_RESULT}" "${PYTHON_RESULT}" "${JAVA_RESULT}" "${TYPESCRIPT_RESULT}" "${BASH_RESULT}"; do
+            if [ "${res}" = "failure" ] || [ "${res}" = "cancelled" ]; then
+              echo "::error::An archetype verification job reported '${res}'."
+              exit 1
+            fi
+          done
+
+          echo "Quality gate passed for detected archetype: ${ARCHETYPE}."
+          echo "- :white_check_mark: **Universal CI Router** (\`${ARCHETYPE}\`): Passed" >> "$GITHUB_STEP_SUMMARY"
