@@ -12,5 +12,5 @@ permissions:
 
 jobs:
   ci:
-    uses: {{governance_slug}}/.github/workflows/reusable-bash.yml@v1
+    uses: {{governance_slug}}/.github/workflows/reusable-ci.yml@v1
     secrets: inherit

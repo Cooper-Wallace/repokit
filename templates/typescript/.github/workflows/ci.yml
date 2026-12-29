@@ -12,8 +12,5 @@ permissions:
 
 jobs:
   ci:
-    uses: {{governance_slug}}/.github/workflows/reusable-typescript.yml@v1
+    uses: {{governance_slug}}/.github/workflows/reusable-ci.yml@v1
     secrets: inherit
-    with:
-      node-version: "20"
-      min-coverage: 80

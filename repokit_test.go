@@ -1851,8 +1851,8 @@ func TestScaffoldReleaseWorkflow(t *testing.T) {
 		if !strings.Contains(string(data), DefaultGovernanceRepo) {
 			t.Errorf("Expected release.yml to contain DefaultGovernanceRepo")
 		}
-		if !strings.Contains(string(data), "reusable-release-prep.yml") {
-			t.Errorf("Expected release.yml to call reusable-release-prep.yml")
+		if !strings.Contains(string(data), "reusable-release.yml@v1") {
+			t.Errorf("Expected release.yml to call reusable-release.yml@v1")
 		}
 	})
 
@@ -1873,6 +1873,47 @@ func TestScaffoldReleaseWorkflow(t *testing.T) {
 		data, _ := os.ReadFile(goreleaserPath)
 		if !strings.Contains(string(data), filepath.Base(target)) {
 			t.Errorf("Expected .goreleaser.yaml to contain repo name")
+		}
+	})
+
+	t.Run("preserves_custom_goreleaser_even_with_force", func(t *testing.T) {
+		target := t.TempDir()
+		_ = os.WriteFile(filepath.Join(target, "go.mod"), []byte("module test\n"), 0644)
+		customConfig := "version: 2\nproject_name: agentkit\nbuilds:\n  - main: ./cli/cmd/agentkit\n"
+		goreleaserPath := filepath.Join(target, ".goreleaser.yaml")
+		if err := os.WriteFile(goreleaserPath, []byte(customConfig), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		scaffolded, err := ScaffoldReleaseWorkflow(target, true)
+		if err != nil {
+			t.Fatalf("ScaffoldReleaseWorkflow(force=true) failed: %v", err)
+		}
+		if !scaffolded {
+			t.Errorf("Expected release.yml to be scaffolded with force=true")
+		}
+		got, err := os.ReadFile(goreleaserPath)
+		if err != nil {
+			t.Fatalf("Failed to read .goreleaser.yaml: %v", err)
+		}
+		if string(got) != customConfig {
+			t.Errorf("Expected custom .goreleaser.yaml to be preserved on force sync, got:\n%s", string(got))
+		}
+	})
+
+	t.Run("preserves_alt_goreleaser_yml_on_force", func(t *testing.T) {
+		target := t.TempDir()
+		_ = os.WriteFile(filepath.Join(target, "go.mod"), []byte("module test\n"), 0644)
+		altPath := filepath.Join(target, ".goreleaser.yml")
+		if err := os.WriteFile(altPath, []byte("version: 2\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := ScaffoldReleaseWorkflow(target, true); err != nil {
+			t.Fatalf("ScaffoldReleaseWorkflow(force=true) failed: %v", err)
+		}
+		if fileExists(filepath.Join(target, ".goreleaser.yaml")) {
+			t.Errorf("Expected .goreleaser.yaml not to be created when .goreleaser.yml already exists")
 		}
 	})
 
@@ -5574,11 +5615,11 @@ func TestTemplateWorkflowValidity(t *testing.T) {
 			if !strings.Contains(content, "packages: write") {
 				t.Errorf("%s missing 'packages: write'", path)
 			}
-			if !strings.Contains(content, "reusable-release-docker.yml@v1") {
-				t.Errorf("%s missing 'reusable-release-docker.yml@v1'", path)
+			if !strings.Contains(content, "reusable-release.yml@v1") {
+				t.Errorf("%s missing 'reusable-release.yml@v1'", path)
 			}
-			if !strings.Contains(content, "needs.release-stage.outputs.releases_created == 'true'") {
-				t.Errorf("%s missing release gate condition \"needs.release-stage.outputs.releases_created == 'true'\"", path)
+			if !strings.Contains(content, "secrets: inherit") {
+				t.Errorf("%s missing 'secrets: inherit'", path)
 			}
 		})
 	}
@@ -5593,11 +5634,57 @@ func TestTemplateWorkflowValidity(t *testing.T) {
 		if !strings.Contains(GenericReleaseWorkflow, "packages: write") {
 			t.Errorf("GenericReleaseWorkflow missing 'packages: write'")
 		}
-		if !strings.Contains(GenericReleaseWorkflow, "reusable-release-docker.yml@v1") {
-			t.Errorf("GenericReleaseWorkflow missing 'reusable-release-docker.yml@v1'")
+		if !strings.Contains(GenericReleaseWorkflow, "reusable-release.yml@v1") {
+			t.Errorf("GenericReleaseWorkflow missing 'reusable-release.yml@v1'")
 		}
-		if !strings.Contains(GenericReleaseWorkflow, "needs.release-stage.outputs.releases_created == 'true'") {
-			t.Errorf("GenericReleaseWorkflow missing release gate condition \"needs.release-stage.outputs.releases_created == 'true'\"")
+		if !strings.Contains(GenericReleaseWorkflow, "secrets: inherit") {
+			t.Errorf("GenericReleaseWorkflow missing 'secrets: inherit'")
+		}
+	})
+
+	t.Run("GenericCIWorkflow_and_template_ci_yml", func(t *testing.T) {
+		if !strings.Contains(GenericCIWorkflow, "reusable-ci.yml@v1") {
+			t.Errorf("GenericCIWorkflow missing 'reusable-ci.yml@v1'")
+		}
+		for _, arch := range []string{"go", "python", "typescript", "java", "bash"} {
+			path := filepath.Join("templates", arch, ".github", "workflows", "ci.yml")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("Failed to read %s: %v", path, err)
+			}
+			content := string(data)
+			if !strings.Contains(content, "reusable-ci.yml@v1") {
+				t.Errorf("%s missing 'reusable-ci.yml@v1'", path)
+			}
+			if !strings.Contains(content, "secrets: inherit") {
+				t.Errorf("%s missing 'secrets: inherit'", path)
+			}
+		}
+	})
+
+	t.Run("reusable_release_router_yml", func(t *testing.T) {
+		path := filepath.Join(".github", "workflows", "reusable-release.yml")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("Failed to read %s: %v", path, err)
+		}
+		content := string(data)
+		required := []string{
+			"workflow_call",
+			"reusable-release-prep.yml@v1",
+			"reusable-release-go.yml@v1",
+			"reusable-release-python.yml@v1",
+			"reusable-release-typescript.yml@v1",
+			"reusable-release-docker.yml@v1",
+			"needs.release-stage.outputs.releases_created == 'true'",
+			"statuses: write",
+			"actions: write",
+			"packages: write",
+		}
+		for _, needle := range required {
+			if !strings.Contains(content, needle) {
+				t.Errorf("%s missing %s", path, needle)
+			}
 		}
 	})
 
@@ -6749,6 +6836,194 @@ func TestAuditArchetypeStructureGoModularCLILayout(t *testing.T) {
 		}
 		if passedByLabel["Go: 'internal/' directory or package layout"] {
 			t.Errorf("expected Go internal/ check to fail when no package directory exists")
+		}
+	})
+}
+
+func TestUniversalCIAndReleaseRouters(t *testing.T) {
+	t.Run("reusable_ci_router_structure", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join(".github", "workflows", "reusable-ci.yml"))
+		if err != nil {
+			t.Fatalf("failed to read reusable-ci.yml: %v", err)
+		}
+		content := string(data)
+		required := []string{
+			"workflow_call",
+			`name: "Quality Gate / Verification"`,
+			"reusable-go.yml@v1",
+			"reusable-python.yml@v1",
+			"reusable-java.yml@v1",
+			"reusable-typescript.yml@v1",
+			"reusable-bash.yml@v1",
+			"needs: [detect, go, python, java, typescript, bash]",
+			"if: always()",
+		}
+		for _, needle := range required {
+			if !strings.Contains(content, needle) {
+				t.Errorf("reusable-ci.yml missing %q", needle)
+			}
+		}
+	})
+
+	t.Run("detect_script_all_archetypes_and_migration", func(t *testing.T) {
+		detectScript := `
+set -euo pipefail
+if [ -f "go.mod" ]; then
+  archetype="go"
+elif [ -f "pyproject.toml" ] || [ -f "setup.py" ] || [ -f "requirements.txt" ]; then
+  archetype="python"
+elif [ -f "pom.xml" ] || [ -f "build.gradle" ]; then
+  archetype="java"
+elif [ -f "tsconfig.json" ] || [ -f "package.json" ]; then
+  archetype="typescript"
+else
+  archetype="bash"
+fi
+printf '%s' "$archetype"
+`
+		cases := []struct {
+			name  string
+			files []string
+			want  string
+		}{
+			{name: "go", files: []string{"go.mod"}, want: "go"},
+			{name: "polyglot_python_to_go_migration", files: []string{"go.mod", "tools/media-dedup/pyproject.toml"}, want: "go"},
+			{name: "python_pyproject", files: []string{"pyproject.toml"}, want: "python"},
+			{name: "java_maven", files: []string{"pom.xml"}, want: "java"},
+			{name: "typescript", files: []string{"tsconfig.json", "package.json"}, want: "typescript"},
+			{name: "bash_fallback", files: []string{"bootstrap.sh"}, want: "bash"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				dir := t.TempDir()
+				for _, rel := range tc.files {
+					full := filepath.Join(dir, rel)
+					if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(full, []byte("marker\n"), 0644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				cmd := exec.Command("bash", "-c", detectScript)
+				cmd.Dir = dir
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("detect script failed: %v\n%s", err, string(out))
+				}
+				if string(out) != tc.want {
+					t.Errorf("detect got %q, want %q", string(out), tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("verify_gate_happy_and_guarded_failures", func(t *testing.T) {
+		verifyScript := `
+set -euo pipefail
+if [ "${DETECT_RESULT}" != "success" ]; then
+  exit 1
+fi
+case "${ARCHETYPE}" in
+  go)         SELECTED_RESULT="${GO_RESULT}" ;;
+  python)     SELECTED_RESULT="${PYTHON_RESULT}" ;;
+  java)       SELECTED_RESULT="${JAVA_RESULT}" ;;
+  typescript) SELECTED_RESULT="${TYPESCRIPT_RESULT}" ;;
+  bash)       SELECTED_RESULT="${BASH_RESULT}" ;;
+  *)          exit 1 ;;
+esac
+if [ "${SELECTED_RESULT}" != "success" ]; then
+  exit 1
+fi
+for res in "${GO_RESULT}" "${PYTHON_RESULT}" "${JAVA_RESULT}" "${TYPESCRIPT_RESULT}" "${BASH_RESULT}"; do
+  if [ "${res}" = "failure" ] || [ "${res}" = "cancelled" ]; then
+    exit 1
+  fi
+done
+`
+		cases := []struct {
+			name     string
+			env      []string
+			wantPass bool
+		}{
+			{
+				name: "go_passes_siblings_skipped",
+				env: []string{
+					"DETECT_RESULT=success", "ARCHETYPE=go",
+					"GO_RESULT=success", "PYTHON_RESULT=skipped", "JAVA_RESULT=skipped",
+					"TYPESCRIPT_RESULT=skipped", "BASH_RESULT=skipped",
+				},
+				wantPass: true,
+			},
+			{
+				name: "guarded_detect_failure_blocks_gate",
+				env: []string{
+					"DETECT_RESULT=failure", "ARCHETYPE=go",
+					"GO_RESULT=skipped", "PYTHON_RESULT=skipped", "JAVA_RESULT=skipped",
+					"TYPESCRIPT_RESULT=skipped", "BASH_RESULT=skipped",
+				},
+				wantPass: false,
+			},
+			{
+				name: "guarded_selected_archetype_failure_blocks_gate",
+				env: []string{
+					"DETECT_RESULT=success", "ARCHETYPE=python",
+					"GO_RESULT=skipped", "PYTHON_RESULT=failure", "JAVA_RESULT=skipped",
+					"TYPESCRIPT_RESULT=skipped", "BASH_RESULT=skipped",
+				},
+				wantPass: false,
+			},
+			{
+				name: "guarded_unknown_archetype_blocks_gate",
+				env: []string{
+					"DETECT_RESULT=success", "ARCHETYPE=",
+					"GO_RESULT=skipped", "PYTHON_RESULT=skipped", "JAVA_RESULT=skipped",
+					"TYPESCRIPT_RESULT=skipped", "BASH_RESULT=skipped",
+				},
+				wantPass: false,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := exec.Command("bash", "-c", verifyScript)
+				cmd.Env = append(os.Environ(), tc.env...)
+				err := cmd.Run()
+				if tc.wantPass && err != nil {
+					t.Errorf("expected verify gate to pass, got error: %v", err)
+				}
+				if !tc.wantPass && err == nil {
+					t.Errorf("expected verify gate to fail, but it succeeded")
+				}
+			})
+		}
+	})
+
+	t.Run("scaffold_universal_ci_on_empty_repo_and_audit_passes", func(t *testing.T) {
+		root := t.TempDir()
+		scaffolded, err := ScaffoldArchetypeCI(root, false)
+		if err != nil {
+			t.Fatalf("ScaffoldArchetypeCI failed: %v", err)
+		}
+		if !scaffolded {
+			t.Fatalf("expected ScaffoldArchetypeCI to scaffold universal ci.yml on empty repo")
+		}
+		ciBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "ci.yml"))
+		if err != nil {
+			t.Fatalf("failed to read ci.yml: %v", err)
+		}
+		if !strings.Contains(string(ciBytes), "reusable-ci.yml@v1") {
+			t.Errorf("expected ci.yml to reference reusable-ci.yml@v1, got:\n%s", string(ciBytes))
+		}
+
+		if _, err := ScaffoldReleaseWorkflow(root, false); err != nil {
+			t.Fatalf("ScaffoldReleaseWorkflow failed: %v", err)
+		}
+		relBytes, err := os.ReadFile(filepath.Join(root, ".github", "workflows", "release.yml"))
+		if err != nil {
+			t.Fatalf("failed to read release.yml: %v", err)
+		}
+		if !strings.Contains(string(relBytes), "reusable-release.yml@v1") {
+			t.Errorf("expected release.yml to reference reusable-release.yml@v1, got:\n%s", string(relBytes))
 		}
 	})
 }
