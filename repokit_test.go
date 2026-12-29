@@ -6794,6 +6794,32 @@ func TestSemanticPRWorkflowBashSyntax(t *testing.T) {
 }
 
 func TestAuditArchetypeStructureGoModularCLILayout(t *testing.T) {
+	t.Run("accepts root cmd and internal layout", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/standard\n\ngo 1.23\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, ".goreleaser.yaml"), []byte("version: 2\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "cmd", "app"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "internal", "core"), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		checks := AuditArchetypeStructure(root, "go")
+		if len(checks) != 4 {
+			t.Fatalf("expected 4 Go archetype checks, got %d", len(checks))
+		}
+		for _, chk := range checks {
+			if !chk.Passed {
+				t.Errorf("expected check %q to pass for root cmd/+internal/ layout", chk.Label)
+			}
+		}
+	})
+
 	t.Run("accepts modular cli/cmd and cli/internal layout", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/agentkit\n\ngo 1.23\n"), 0644); err != nil {
@@ -6820,6 +6846,28 @@ func TestAuditArchetypeStructureGoModularCLILayout(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts modular cli/pkg package layout", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/clipkg\n\ngo 1.23\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(root, "cli", "pkg", "sdk"), 0755); err != nil {
+			t.Fatal(err)
+		}
+
+		checks := AuditArchetypeStructure(root, "go")
+		passedByLabel := make(map[string]bool, len(checks))
+		for _, chk := range checks {
+			passedByLabel[chk.Label] = chk.Passed
+		}
+		if !passedByLabel["Go: 'internal/' directory or package layout"] {
+			t.Errorf("expected Go internal/pkg check to pass when cli/pkg/ exists")
+		}
+		if passedByLabel["Go: 'cmd/' directory"] {
+			t.Errorf("expected Go cmd/ check to fail when neither cmd/ nor cli/cmd/ exists")
+		}
+	})
+
 	t.Run("fails when both root and cli package directories are absent", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/empty\n\ngo 1.23\n"), 0644); err != nil {
@@ -6836,6 +6884,114 @@ func TestAuditArchetypeStructureGoModularCLILayout(t *testing.T) {
 		}
 		if passedByLabel["Go: 'internal/' directory or package layout"] {
 			t.Errorf("expected Go internal/ check to fail when no package directory exists")
+		}
+	})
+}
+
+func TestAuditLocalReleaseWorkflowDetection(t *testing.T) {
+	setupBaseRepo := func(t *testing.T, releaseContent string) string {
+		t.Helper()
+		target := t.TempDir()
+
+		cmd := exec.Command("git", "init", "-b", "main")
+		cmd.Dir = target
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("git init failed: %v", err)
+		}
+		if err := InstallHooks(target, true); err != nil {
+			t.Fatalf("InstallHooks failed: %v", err)
+		}
+		if err := ScaffoldTemplates(target, true); err != nil {
+			t.Fatalf("ScaffoldTemplates failed: %v", err)
+		}
+
+		wfDir := filepath.Join(target, ".github", "workflows")
+		if err := os.MkdirAll(wfDir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		ciContent := `name: CI
+jobs:
+  ci:
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-ci.yml@v1
+    secrets: inherit
+`
+		if err := os.WriteFile(filepath.Join(wfDir, "ci.yml"), []byte(ciContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wfDir, "release.yml"), []byte(releaseContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(target, "src"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		return target
+	}
+
+	t.Run("passes for reusable-release.yml@v1 with valid permissions", func(t *testing.T) {
+		rel := `name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  release:
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release.yml@v1
+    secrets: inherit
+`
+		target := setupBaseRepo(t, rel)
+		passed, err := AuditRepository(target, "", true, false)
+		if err != nil {
+			t.Fatalf("AuditRepository returned error: %v", err)
+		}
+		if !passed {
+			t.Errorf("expected AuditRepository to pass for reusable-release.yml@v1 with valid permissions")
+		}
+	})
+
+	t.Run("fails for reusable-release.yml@v1 missing required permissions", func(t *testing.T) {
+		rel := `name: Release
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  release:
+    uses: Cooper-Wallace/repokit/.github/workflows/reusable-release.yml@v1
+    secrets: inherit
+`
+		target := setupBaseRepo(t, rel)
+		passed, err := AuditRepository(target, "", true, false)
+		if err != nil {
+			t.Fatalf("AuditRepository returned error: %v", err)
+		}
+		if passed {
+			t.Errorf("expected AuditRepository to fail when release.yml lacks contents: write and pull-requests: write")
+		}
+	})
+
+	t.Run("fails for unrelated release.yml workflow content", func(t *testing.T) {
+		rel := `name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  noop:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "not a release workflow"
+`
+		target := setupBaseRepo(t, rel)
+		passed, err := AuditRepository(target, "", true, false)
+		if err != nil {
+			t.Fatalf("AuditRepository returned error: %v", err)
+		}
+		if passed {
+			t.Errorf("expected AuditRepository to fail for unrelated release.yml workflow content")
 		}
 	})
 }
