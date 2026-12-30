@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.2 (2026-12-30)
+
+### Bug Fixes
+
+* **audit:** support nested cli/pkg Go layout and add release audit tests (#72) (806eae5)
+
+### Maintenance & CI
+
+* **deps:** bump golangci/golangci-lint-action from 6 to 9 (#68) (79a937b)
+* **deps:** bump actions/setup-node from 4 to 7 (#66) (87d4dab)
+* **deps:** bump docker/login-action from 3 to 4 (#65) (3532e6c)
+* **deps:** bump softprops/action-gh-release from 2 to 3 (#64) (3d9538e)
+* **deps:** bump actions/setup-go from 5 to 7 (#67) (bf684be)
+
 ## 1.9.1 (2026-12-28)
 
 ### Bug Fixes
