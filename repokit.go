@@ -611,6 +611,7 @@ func AuditArchetypeStructure(repoRoot string, templateName string) []CheckItem {
 		hasInternalOrPkg := isDir(filepath.Join(repoRoot, "internal")) ||
 			isDir(filepath.Join(repoRoot, "pkg")) ||
 			isDir(filepath.Join(repoRoot, "cli", "internal")) ||
+			isDir(filepath.Join(repoRoot, "cli", "pkg")) ||
 			hasCmdDir
 		checks = []CheckItem{
 			{Label: "Go: 'go.mod' module definition", Passed: fileExists(filepath.Join(repoRoot, "go.mod"))},
