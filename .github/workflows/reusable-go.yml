@@ -60,7 +60,7 @@ jobs:
 
       - name: Run golangci-lint
         if: github.head_ref != 'release-staging' && !startsWith(github.head_ref, 'release-')
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         continue-on-error: true
         with:
           version: latest
