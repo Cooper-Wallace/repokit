@@ -39,7 +39,7 @@ jobs:
       archetype: ${{ steps.detect.outputs.archetype }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Detect repository archetype
         id: detect
