@@ -65,7 +65,7 @@ jobs:
       is-web-extension: ${{ steps.detect.outputs.is-web-extension }}
     steps:
       - name: Checkout tagged release
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.release-stage.outputs.tag_name }}
 

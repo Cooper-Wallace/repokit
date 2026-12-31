@@ -22,7 +22,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Run Gitleaks Secret Audit
         if: github.head_ref != 'release-staging' && !startsWith(github.head_ref, 'release-')

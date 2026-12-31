@@ -29,10 +29,10 @@ jobs:
 
     steps:
       - name: Checkout downstream repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Checkout governance repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.governance-repo }}
           ref: ${{ inputs.branch }}
